@@ -1,0 +1,403 @@
+// The city: real OSM roads (static graph), rail (mutable graph), buildings (demolishable), demand cells.
+'use strict';
+(function () {
+  const W = (RT.W = {});
+
+  // road classes: 0 arteri/trunk, 1 primer, 2 sekunder, 3 tersier, 4 lokal, 5 lingkungan
+  W.ROAD_SPEED = [30, 24, 21, 18, 15, 12]; // km/h in city traffic (bus)
+  W.ROAD_NAMES = ['Jalan arteri', 'Jalan primer', 'Jalan sekunder', 'Jalan tersier', 'Jalan lokal', 'Jalan lingkungan'];
+  // building kinds: 0 rumah, 1 toko, 2 kantor/industri, 3 publik, 4 ibadah
+  W.BLD_NAMES = ['rumah', 'toko', 'kantor', 'fasilitas publik', 'tempat ibadah'];
+  W.CELL = 400;
+
+  W.load = async function (url) {
+    const res = await fetch(url);
+    const d = await res.json();
+    W.data = d;
+    W.name = d.name; W.w = d.w; W.h = d.h; W.names = d.names;
+    const nn = d.nodes.length / 2;
+    W.nodeX = new Float64Array(nn); W.nodeY = new Float64Array(nn);
+    for (let i = 0; i < nn; i++) { W.nodeX[i] = d.nodes[2 * i]; W.nodeY[i] = d.nodes[2 * i + 1]; }
+    buildRoads(d);
+    buildBuildings(d);
+    buildRail(d);
+    buildCells(d);
+    W.places = (d.places || []).map((p) => ({ x: p[0], y: p[1], rank: p[2], name: d.names[p[3]] }));
+    W.water = d.water.map((w) => ({ kind: w[0], name: d.names[w[1]], pts: w.slice(2) }));
+  };
+
+  // ---------------- roads ----------------
+  function buildRoads(d) {
+    const nn = W.nodeX.length;
+    const from = [], to = [], cls = [], name = [];
+    W.nodeCls = new Uint8Array(nn).fill(9);
+    for (const r of d.roads) {
+      const c = r[0], nm = r[1], ow = r[2];
+      for (let i = 4; i < r.length; i++) {
+        const a = r[i - 1], b = r[i];
+        if (ow >= 0) { from.push(a); to.push(b); cls.push(c); name.push(nm); }
+        if (ow <= 0) { from.push(b); to.push(a); cls.push(c); name.push(nm); }
+        if (c < W.nodeCls[a]) W.nodeCls[a] = c;
+        if (c < W.nodeCls[b]) W.nodeCls[b] = c;
+      }
+    }
+    const m = from.length;
+    const start = new Int32Array(nn + 1);
+    for (let i = 0; i < m; i++) start[from[i] + 1]++;
+    for (let i = 0; i < nn; i++) start[i + 1] += start[i];
+    const fill = start.slice(0, nn);
+    const eTo = new Int32Array(m), eLen = new Float32Array(m), eCls = new Uint8Array(m), eName = new Int32Array(m);
+    for (let i = 0; i < m; i++) {
+      const k = fill[from[i]]++;
+      eTo[k] = to[i]; eCls[k] = cls[i]; eName[k] = name[i];
+      eLen[k] = Math.hypot(W.nodeX[to[i]] - W.nodeX[from[i]], W.nodeY[to[i]] - W.nodeY[from[i]]);
+    }
+    Object.assign(W, { rStart: start, rTo: eTo, rLen: eLen, rCls: eCls, rName: eName });
+
+    // snap grid of road nodes
+    const G = 150;
+    W.rgW = Math.ceil(W.w / G) + 1; W.rgH = Math.ceil(W.h / G) + 1; W.rgSize = G;
+    W.rGrid = Array.from({ length: W.rgW * W.rgH }, () => []);
+    for (let i = 0; i < nn; i++) {
+      if (W.nodeCls[i] === 9) continue;
+      const gx = Math.floor(W.nodeX[i] / G), gy = Math.floor(W.nodeY[i] / G);
+      if (gx >= 0 && gy >= 0 && gx < W.rgW && gy < W.rgH) W.rGrid[gy * W.rgW + gx].push(i);
+    }
+    W.roads = d.roads;
+  }
+
+  W.snapRoad = function (x, y, maxD, maxCls) {
+    const G = W.rgSize, r = Math.ceil(maxD / G);
+    const gx = Math.floor(x / G), gy = Math.floor(y / G);
+    let best = -1, bd = maxD;
+    for (let j = gy - r; j <= gy + r; j++) for (let i = gx - r; i <= gx + r; i++) {
+      if (i < 0 || j < 0 || i >= W.rgW || j >= W.rgH) continue;
+      for (const n of W.rGrid[j * W.rgW + i]) {
+        if (W.nodeCls[n] > maxCls) continue;
+        const dd = Math.hypot(W.nodeX[n] - x, W.nodeY[n] - y);
+        if (dd < bd) { bd = dd; best = n; }
+      }
+    }
+    return best;
+  };
+  W.roadNameAt = function (n) {
+    for (let k = W.rStart[n]; k < W.rStart[n + 1]; k++) if (W.rName[k] >= 0) return W.names[W.rName[k]];
+    return '';
+  };
+
+  // A* on the road graph. maxCls: widest class the vehicle may not exceed (bus besar can't use gang).
+  const heap = new RT.Heap(4096);
+  let gScore = null, prevE = null, prevN = null, seen = null, stamp = 0;
+  W.routeRoad = function (a, b, maxCls) {
+    const nn = W.nodeX.length;
+    if (!gScore) { gScore = new Float64Array(nn); prevN = new Int32Array(nn); seen = new Int32Array(nn); }
+    stamp++;
+    heap.clear();
+    const bx = W.nodeX[b], by = W.nodeY[b];
+    const vmax = W.ROAD_SPEED[0] / 3.6 * 60; // m/min
+    gScore[a] = 0; seen[a] = stamp; prevN[a] = -1;
+    heap.push(Math.hypot(W.nodeX[a] - bx, W.nodeY[a] - by) / vmax, a);
+    const closed = new Set();
+    while (heap.n) {
+      const u = heap.pop();
+      if (u === b) break;
+      if (closed.has(u)) continue;
+      closed.add(u);
+      for (let k = W.rStart[u]; k < W.rStart[u + 1]; k++) {
+        const c = W.rCls[k];
+        if (c > maxCls) continue;
+        const v = W.rTo[k];
+        const t = gScore[u] + W.rLen[k] / (W.ROAD_SPEED[c] / 3.6 * 60);
+        if (seen[v] !== stamp || t < gScore[v]) {
+          seen[v] = stamp; gScore[v] = t; prevN[v] = u;
+          heap.push(t + Math.hypot(W.nodeX[v] - bx, W.nodeY[v] - by) / vmax, v);
+        }
+      }
+    }
+    if (seen[b] !== stamp) return null;
+    const nodes = [];
+    for (let n = b; n !== -1; n = prevN[n]) nodes.push(n);
+    nodes.reverse();
+    let len = 0;
+    for (let i = 1; i < nodes.length; i++) len += Math.hypot(W.nodeX[nodes[i]] - W.nodeX[nodes[i - 1]], W.nodeY[nodes[i]] - W.nodeY[nodes[i - 1]]);
+    return { nodes, len, time: gScore[b], pts: nodes.map((n) => [W.nodeX[n], W.nodeY[n]]) };
+  };
+
+  // ---------------- buildings ----------------
+  function buildBuildings(d) {
+    const b = d.bld, n = b.length / 3;
+    W.bN = n;
+    W.bx = new Float32Array(n); W.by = new Float32Array(n);
+    W.bk = new Uint8Array(n); W.bl = new Uint8Array(n); W.alive = new Uint8Array(n).fill(1);
+    for (let i = 0; i < n; i++) {
+      W.bx[i] = b[3 * i]; W.by[i] = b[3 * i + 1];
+      W.bk[i] = Math.floor(b[3 * i + 2] / 10); W.bl[i] = Math.max(1, b[3 * i + 2] % 10);
+    }
+    const G = 100;
+    W.bgSize = G; W.bgW = Math.ceil(W.w / G) + 1; W.bgH = Math.ceil(W.h / G) + 1;
+    const cells = W.bgW * W.bgH;
+    const start = new Int32Array(cells + 1);
+    const cellOf = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      const gx = Math.min(W.bgW - 1, Math.max(0, Math.floor(W.bx[i] / G)));
+      const gy = Math.min(W.bgH - 1, Math.max(0, Math.floor(W.by[i] / G)));
+      cellOf[i] = gy * W.bgW + gx; start[cellOf[i] + 1]++;
+    }
+    for (let i = 0; i < cells; i++) start[i + 1] += start[i];
+    const fill = start.slice(0, cells), items = new Int32Array(n);
+    for (let i = 0; i < n; i++) items[fill[cellOf[i]]++] = i;
+    W.bgStart = start; W.bgItems = items;
+  }
+  W.bldSize = (i) => (W.bk[i] === 0 ? 9 : 15) * (W.bl[i] > 1 ? 1.25 : 1);
+
+  W.forBuildingsInBox = function (x0, y0, x1, y1, fn) {
+    const G = W.bgSize;
+    const i0 = Math.max(0, Math.floor(x0 / G)), i1 = Math.min(W.bgW - 1, Math.floor(x1 / G));
+    const j0 = Math.max(0, Math.floor(y0 / G)), j1 = Math.min(W.bgH - 1, Math.floor(y1 / G));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const c = j * W.bgW + i;
+      for (let k = W.bgStart[c]; k < W.bgStart[c + 1]; k++) {
+        const b = W.bgItems[k];
+        if (W.alive[b]) fn(b);
+      }
+    }
+  };
+  // buildings whose footprint touches a corridor of half-width r around a polyline [[x,y],...]
+  W.buildingsAlong = function (pts, r) {
+    const out = new Set();
+    if (r <= 0) return [];
+    for (let s = 1; s < pts.length; s++) {
+      const [ax, ay] = pts[s - 1], [bx, by] = pts[s];
+      const pad = r + 12;
+      W.forBuildingsInBox(Math.min(ax, bx) - pad, Math.min(ay, by) - pad, Math.max(ax, bx) + pad, Math.max(ay, by) + pad, (b) => {
+        if (out.has(b)) return;
+        if (RT.segDist(W.bx[b], W.by[b], ax, ay, bx, by).d <= r + W.bldSize(b) / 2) out.add(b);
+      });
+    }
+    return [...out];
+  };
+  // buildings inside an oriented rectangle centred at (cx,cy), direction (ux,uy), half length hl, half width hw
+  W.buildingsInRect = function (cx, cy, ux, uy, hl, hw) {
+    const out = [], R = hl + hw + 12;
+    W.forBuildingsInBox(cx - R, cy - R, cx + R, cy + R, (b) => {
+      const dx = W.bx[b] - cx, dy = W.by[b] - cy, h = W.bldSize(b) / 2;
+      if (Math.abs(dx * ux + dy * uy) <= hl + h && Math.abs(-dx * uy + dy * ux) <= hw + h) out.push(b);
+    });
+    return out;
+  };
+
+  // compensation per building (Rp)
+  W.GUSUR_COST = [450e6, 900e6, 2.2e9, 6e9, 4e9];
+  W.GUSUR_ANGER = [0.07, 0.12, 0.25, 2.0, 3.0]; // kepuasan warga lost per building
+  W.gusurSummary = function (list) {
+    const cnt = [0, 0, 0, 0, 0];
+    let cost = 0, anger = 0, people = 0;
+    for (const b of list) {
+      const k = W.bk[b];
+      cnt[k]++;
+      cost += W.GUSUR_COST[k] * (1 + 0.35 * (W.bl[b] - 1));
+      anger += W.GUSUR_ANGER[k];
+      if (k === 0) people += 4.2 * W.bl[b];
+    }
+    return { cnt, cost, anger, people, n: list.length };
+  };
+  W.demolish = function (list) {
+    for (const b of list) {
+      if (!W.alive[b]) continue;
+      W.alive[b] = 0;
+      addToCell(b, -1);
+    }
+  };
+
+  // ---------------- demand cells ----------------
+  const POP = [4.2, 1.2, 0, 0, 0]; // residents per building level
+  const JOBS = [0.25, 5, 18, 22, 2];
+  const POI_JOBS = [45, 350, 260, 220, 450, 35, 40, 5, 4];
+  function addToCell(b, sign) {
+    const c = W.cellIndex(W.bx[b], W.by[b]);
+    if (c < 0) return;
+    const lv = W.bl[b], k = W.bk[b];
+    W.cellPop[c] += sign * POP[k] * lv;
+    W.cellJobs[c] += sign * JOBS[k] * lv * W.jobScale;
+  }
+  W.cellIndex = function (x, y) {
+    const i = Math.floor(x / W.CELL), j = Math.floor(y / W.CELL);
+    if (i < 0 || j < 0 || i >= W.cW || j >= W.cH) return -1;
+    return j * W.cW + i;
+  };
+  function buildCells(d) {
+    W.cW = Math.ceil(W.w / W.CELL); W.cH = Math.ceil(W.h / W.CELL);
+    const n = W.cW * W.cH;
+    W.cellPop = new Float32Array(n); W.cellJobs = new Float32Array(n);
+    W.cellX = new Float32Array(n); W.cellY = new Float32Array(n);
+    for (let j = 0; j < W.cH; j++) for (let i = 0; i < W.cW; i++) {
+      W.cellX[j * W.cW + i] = (i + 0.5) * W.CELL; W.cellY[j * W.cW + i] = (j + 0.5) * W.CELL;
+    }
+    W.jobScale = 1;
+    for (let b = 0; b < W.bN; b++) addToCell(b, 1);
+    for (const p of d.pois) {
+      const c = W.cellIndex(p[0], p[1]);
+      if (c >= 0) W.cellJobs[c] += POI_JOBS[p[2]];
+    }
+    // normalise: jobs + activities ~ 55% of residents
+    let P = 0, J = 0;
+    for (let c = 0; c < n; c++) { P += W.cellPop[c]; J += W.cellJobs[c]; }
+    const s = (0.55 * P) / Math.max(1, J);
+    for (let c = 0; c < n; c++) W.cellJobs[c] *= s;
+    W.jobScale = s;
+    W.totalPop = P;
+  }
+
+  // ---------------- rail (mutable graph) ----------------
+  // edge: {a, b, len, st, mode, built, name}
+  //  st: 0 aktif, 1 dalam konstruksi, 2 jalur mati, 3 emplasemen (aktif)
+  //  mode: 'grade' | 'elev' | 'tunnel'
+  function buildRail(d) {
+    W.rn = []; W.re = [];
+    const map = new Map();
+    const node = (p) => {
+      if (map.has(p)) return map.get(p);
+      const i = W.addRailNode(W.nodeX[p], W.nodeY[p]);
+      map.set(p, i);
+      return i;
+    };
+    for (const r of d.rail) {
+      const st = r[0], nm = r[1];
+      for (let i = 3; i < r.length; i++) {
+        const a = node(r[i - 1]), b = node(r[i]);
+        if (a !== b) W.addRailEdge(a, b, st, 'grade', false, nm);
+      }
+    }
+    W.osmStations = d.stations.map((s) => ({ x: s[0], y: s[1], name: d.names[s[2]], halt: s[3] === 1 }));
+  }
+  W.addRailNode = function (x, y) { W.rn.push({ x, y, e: [] }); return W.rn.length - 1; };
+  W.addRailEdge = function (a, b, st, mode, built, name = -1) {
+    const A = W.rn[a], B = W.rn[b];
+    const e = { a, b, len: Math.hypot(B.x - A.x, B.y - A.y), st, mode, built, name, dead: false };
+    W.re.push(e);
+    const id = W.re.length - 1;
+    A.e.push(id); B.e.push(id);
+    return id;
+  };
+  W.railUsable = (e) => !e.dead && (e.st === 0 || e.st === 3);
+
+  W.snapRail = function (x, y, maxD, filter) {
+    let best = null;
+    for (let i = 0; i < W.re.length; i++) {
+      const e = W.re[i];
+      if (e.dead || (filter && !filter(e))) continue;
+      const A = W.rn[e.a], B = W.rn[e.b];
+      if (Math.min(A.x, B.x) - maxD > x || Math.max(A.x, B.x) + maxD < x || Math.min(A.y, B.y) - maxD > y || Math.max(A.y, B.y) + maxD < y) continue;
+      const s = RT.segDist(x, y, A.x, A.y, B.x, B.y);
+      if (s.d <= maxD && (!best || s.d < best.d)) best = { edge: i, t: s.t, x: s.x, y: s.y, d: s.d };
+    }
+    return best;
+  };
+  // returns a rail node at the snapped position, splitting the edge when needed
+  W.railNodeAt = function (snap) {
+    const e = W.re[snap.edge];
+    const A = W.rn[e.a], B = W.rn[e.b];
+    if (snap.t * e.len < 6) return e.a;
+    if ((1 - snap.t) * e.len < 6) return e.b;
+    const m = W.addRailNode(snap.x, snap.y);
+    e.dead = true;
+    A.e.splice(A.e.indexOf(snap.edge), 1); B.e.splice(B.e.indexOf(snap.edge), 1);
+    W.addRailEdge(e.a, m, e.st, e.mode, e.built, e.name);
+    W.addRailEdge(m, e.b, e.st, e.mode, e.built, e.name);
+    return m;
+  };
+  W.otherEnd = (e, n) => (e.a === n ? e.b : e.a);
+
+  // Dijkstra on usable rail edges; returns node path + edge list
+  W.routeRail = function (a, b) {
+    const n = W.rn.length;
+    const dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1);
+    const h = new RT.Heap(256);
+    dist[a] = 0; h.push(0, a);
+    while (h.n) {
+      const u = h.pop();
+      if (h.lastKey > dist[u]) continue;
+      if (u === b) break;
+      for (const id of W.rn[u].e) {
+        const e = W.re[id];
+        if (!W.railUsable(e)) continue;
+        const v = W.otherEnd(e, u), nd = dist[u] + e.len;
+        if (nd < dist[v]) { dist[v] = nd; prev[v] = id; h.push(nd, v); }
+      }
+    }
+    if (dist[b] === Infinity) return null;
+    const edges = [], nodes = [b];
+    for (let v = b; v !== a;) { const id = prev[v]; edges.push(id); v = W.otherEnd(W.re[id], v); nodes.push(v); }
+    nodes.reverse(); edges.reverse();
+    return { nodes, edges, len: dist[b], pts: nodes.map((i) => [W.rn[i].x, W.rn[i].y]) };
+  };
+
+  // contiguous chain of edges with the same status as `id`, stopping at junctions
+  // grows outward from `id` over edges of the same status (nearest first) up to maxLen metres
+  W.railChain = function (id, maxLen = 6000) {
+    const st = W.re[id].st;
+    const out = new Set([id]);
+    let total = W.re[id].len;
+    const h = new RT.Heap(64);
+    const dist = new Map();
+    for (const n of [W.re[id].a, W.re[id].b]) { dist.set(n, 0); h.push(0, n); }
+    while (h.n && total < maxLen) {
+      const n = h.pop();
+      const d0 = h.lastKey;
+      if (d0 > dist.get(n)) continue;
+      for (const k of W.rn[n].e) {
+        const e = W.re[k];
+        if (e.dead || e.st !== st || out.has(k)) continue;
+        out.add(k); total += e.len;
+        const m = W.otherEnd(e, n), nd = d0 + e.len;
+        if (!dist.has(m) || nd < dist.get(m)) { dist.set(m, nd); h.push(nd, m); }
+        if (total >= maxLen) break;
+      }
+    }
+    return [...out];
+  };
+
+  W.waterCrossings = function (pts) {
+    let n = 0;
+    const names = new Set();
+    for (const w of W.water) {
+      const p = w.pts;
+      for (let s = 1; s < pts.length; s++) {
+        const [ax, ay] = pts[s - 1], [bx, by] = pts[s];
+        for (let i = 2; i < p.length; i += 2) {
+          if (Math.max(p[i - 2], p[i]) < Math.min(ax, bx) || Math.min(p[i - 2], p[i]) > Math.max(ax, bx)) continue;
+          if (RT.segCross(ax, ay, bx, by, p[i - 2], p[i - 1], p[i], p[i + 1])) { n++; if (w.name) names.add(w.name); }
+        }
+      }
+    }
+    return { n, names: [...names] };
+  };
+  W.roadCrossings = function (pts) {
+    // count crossings of class <= 3 roads (needs level crossing / flyover)
+    let n = 0;
+    for (const r of W.roads) {
+      if (r[0] > 3) continue;
+      for (let i = 4; i < r.length; i++) {
+        const a = r[i - 1], b = r[i];
+        const x1 = W.nodeX[a], y1 = W.nodeY[a], x2 = W.nodeX[b], y2 = W.nodeY[b];
+        for (let s = 1; s < pts.length; s++) {
+          const [ax, ay] = pts[s - 1], [bx, by] = pts[s];
+          if (Math.max(x1, x2) < Math.min(ax, bx) || Math.min(x1, x2) > Math.max(ax, bx)) continue;
+          if (RT.segCross(ax, ay, bx, by, x1, y1, x2, y2)) n++;
+        }
+      }
+    }
+    return n;
+  };
+  W.nearestName = function (x, y) {
+    const n = W.snapRoad(x, y, 400, 4);
+    let nm = n >= 0 ? W.roadNameAt(n) : '';
+    let best = null, bd = 900;
+    for (const p of W.places || []) {
+      const d = Math.hypot(p.x - x, p.y - y);
+      if (d < bd) { bd = d; best = p; }
+    }
+    if (best && (!nm || bd < 350)) return best.name;
+    return nm.replace(/^(Jalan|Jl\.?)\s+/i, '') || 'Baru';
+  };
+})();

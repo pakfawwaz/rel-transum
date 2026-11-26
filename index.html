@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rel Transum Jogja</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand">Rel<span>·</span>Transum <small>Yogyakarta</small></div>
+  <div class="stat"><small>Kas</small><b id="t-money">–</b></div>
+  <div class="stat"><small>Tanggal</small><b id="t-date">–</b></div>
+  <div class="speed">
+    <button data-act="speed" data-v="0" title="Jeda (Spasi)">⏸</button>
+    <button data-act="speed" data-v="1">▶</button>
+    <button data-act="speed" data-v="3">▶▶</button>
+    <button data-act="speed" data-v="8">▶▶▶</button>
+  </div>
+  <div class="stat"><small>Penumpang/hari</small><b id="t-riders">–</b></div>
+  <div class="stat"><small>Arus kas</small><b id="t-profit">–</b></div>
+  <div class="stat" title="Kepuasan warga — turun kalau menggusur"><small>Kepuasan</small><b id="t-appr">–</b></div>
+  <button class="fin" data-act="finance">📊</button>
+</header>
+<nav id="tools">
+  <button data-act="tool" data-v="select" title="Pilih (1)">👆<span>Pilih</span></button>
+  <button data-act="tool" data-v="bus" title="Trayek bus/angkot (2)">🚌<span>Trayek Bus</span></button>
+  <button data-act="tool" data-v="railline" title="Layanan kereta (3)">🚆<span>Layanan KA</span></button>
+  <button data-act="tool" data-v="track" title="Bangun rel (4)">🛤<span>Bangun Rel</span></button>
+  <button data-act="tool" data-v="station" title="Stasiun (5)">🏢<span>Stasiun</span></button>
+  <button data-act="tool" data-v="react" title="Reaktivasi jalur mati (6)">♻<span>Reaktivasi</span></button>
+  <label class="ov">Lapisan
+    <select data-change="overlay">
+      <option value="none">Peta</option>
+      <option value="pop">Penduduk</option>
+      <option value="jobs">Tempat kerja</option>
+      <option value="cover">Cakupan</option>
+      <option value="load">Penumpang</option>
+    </select>
+  </label>
+</nav>
+<main>
+  <canvas id="map"></canvas>
+  <div id="hover"></div>
+  <div id="attrib">Peta © kontributor OpenStreetMap (ODbL)</div>
+</main>
+<aside id="panel"></aside>
+<div id="toasts"></div>
+<div id="loading"><div class="spin"></div><p>Memuat…</p></div>
+<script src="js/util.js"></script>
+<script src="js/world.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/build.js"></script>
+<script src="js/render.js"></script>
+<script src="js/tools.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
