@@ -235,7 +235,7 @@
     if (d.pts.length && d.pts[0].id === s.id && d.pts.length >= 3) { d.loop = true; RT.UI.act('draft-create'); return; }
     if (d.pts.some((p) => p.id === s.id)) return RT.UI.toast('Stasiun sudah ada di layanan ini');
     if (d.pts.length) {
-      const r = W.routeRail(d.pts[d.pts.length - 1].node, s.node);
+      const r = W.routeRail(S.trackNodes(d.pts[d.pts.length - 1]), S.trackNodes(s));
       if (!r) return RT.UI.toast(`Tidak ada rel aktif ke ${s.name}`);
       d.legs.push(r);
     }
@@ -356,6 +356,8 @@
         c.fillRect(-hl, -hw, 2 * hl, 2 * hw);
         c.strokeStyle = p.errors.length ? '#c0392b' : '#1c3f94'; c.lineWidth = px(2); c.strokeRect(-hl, -hw, 2 * hl, 2 * hw);
         c.restore();
+        // the tracks that will get a platform
+        for (const t of p.tracks || []) { c.beginPath(); c.arc(t.x, t.y, px(5), 0, 7); c.fillStyle = '#2a9d8f'; c.fill(); c.strokeStyle = '#fff'; c.lineWidth = px(1.5); c.stroke(); }
       } else {
         c.strokeStyle = 'rgba(42,157,143,.9)'; c.lineWidth = Math.max(px(5), 8);
         for (const s of p.segs) RT.R.strokePts(c, s);

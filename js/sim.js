@@ -34,17 +34,42 @@
       const snap = W.snapRail(s.x, s.y, 160);
       if (!snap) continue;
       const n = W.railNodeAt(snap);
-      if (RT.G.stops.some((t) => t.type === 'rail' && t.node === n)) continue;
-      S.addStop({ type: 'rail', x: W.rn[n].x, y: W.rn[n].y, node: n, name: s.name.replace(/^Stasiun\s+/i, ''), osm: true, mode: 'grade' });
+      if (RT.G.stops.some((t) => t.type === 'rail' && S.trackNodes(t).includes(n))) continue;
+      const st = S.addStop({ type: 'rail', x: W.rn[n].x, y: W.rn[n].y, node: n, name: s.name.replace(/^Stasiun\s+/i, ''), osm: true, mode: 'grade' });
+      S.attachTracks(st);
     }
   }
+  // A station sits on every parallel track under its platform footprint (double track, station loops),
+  // so trains on any of them can call there. s.node stays the main track; s.nodes lists all of them.
+  S.STATION_HW = { osm: 30, grade: 18, elev: 12, tunnel: 9 };
+  S.trackNodes = (s) => s.nodes || [s.node];
+  S.attachTracks = function (s) {
+    const N = W.rn[s.node];
+    let ux = s.ux, uy = s.uy;
+    if (ux === undefined) {
+      const id = N.e.find((k) => !W.re[k].dead);
+      if (id === undefined) { s.nodes = [s.node]; return s.nodes; }
+      const e = W.re[id], A = W.rn[e.a], B = W.rn[e.b];
+      ux = (B.x - A.x) / (e.len || 1); uy = (B.y - A.y) / (e.len || 1);
+    }
+    const hw = s.osm ? S.STATION_HW.osm : S.STATION_HW[s.mode] || 18;
+    const nodes = [s.node];
+    for (const t of W.tracksAt(N.x, N.y, ux, uy, hw)) {
+      const snap = W.snapRail(t.x, t.y, 1); // re-snap: an earlier split may have replaced the edge
+      if (!snap) continue;
+      const n = W.railNodeAt(snap);
+      if (!nodes.includes(n) && Math.abs((W.rn[n].x - N.x) * ux + (W.rn[n].y - N.y) * uy) < hw + 10) nodes.push(n);
+    }
+    s.nodes = nodes;
+    return nodes;
+  };
   S.addStop = function (s) {
     s.id = RT.G.stops.length;
     RT.G.stops.push(s);
     RT.G.netDirty = true;
     return s;
   };
-  S.stationActive = function (st) { return W.rn[st.node].e.some((id) => W.railUsable(W.re[id])); };
+  S.stationActive = function (st) { return S.trackNodes(st).some((n) => W.rn[n].e.some((id) => W.railUsable(W.re[id]))); };
   S.busStopAt = function (node) { return RT.G.stops.find((s) => s.type === 'bus' && s.node === node); };
 
   // ---------------- lines ----------------
@@ -63,11 +88,16 @@
         if (!r) return { error: `Tidak ada jalan yang bisa dilalui ${v.name} dari ${a.name} ke ${b.name}` };
         r.time = r.time / v.speedF + 0.6;
       } else {
-        r = W.routeRail(a.node, b.node);
+        // keep running on the track the train arrived on when that track continues; else any track
+        const arrived = legs.length ? legs[legs.length - 1].endNode : undefined;
+        const any = W.routeRail(S.trackNodes(a), S.trackNodes(b));
+        const same = arrived !== undefined ? W.routeRail(arrived, S.trackNodes(b)) : null;
+        r = same && any && same.len <= any.len * 1.1 + 200 ? same : any;
+        if (r) r.endNode = r.nodes[r.nodes.length - 1];
         if (!r) return { error: `Rel ${a.name} – ${b.name} tidak tersambung (atau masih jalur mati)` };
         r.time = r.len / (v.speed / 3.6 * 60) + 1.8;
       }
-      legs.push({ from: visits[i - 1], to: visits[i], pts: r.pts, len: r.len, time: r.time });
+      legs.push({ from: visits[i - 1], to: visits[i], pts: r.pts, len: r.len, time: r.time, endNode: r.endNode });
     }
     return { legs, visits };
   };

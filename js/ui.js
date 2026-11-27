@@ -260,6 +260,7 @@
     let h = `<div class="head"><input class="title" value="${esc(s.name)}" data-change="stop-name"></div>`;
     h += `<p class="sub">${s.type === 'rail' ? `Stasiun ${s.osm ? '(eksisting)' : '(baru, ' + B.MODES[s.mode].name.toLowerCase() + ')'}` : 'Halte bus'}${s.type === 'bus' ? ' · ' + esc(W.roadNameAt(s.node) || W.ROAD_NAMES[W.nodeCls[s.node]]) : ''}</p>`;
     if (s.type === 'rail' && !S.stationActive(s)) h += `<p class="warn">Belum tersambung rel aktif — reaktivasi jalur atau bangun rel.</p>`;
+    if (s.type === 'rail') h += row('Jalur di stasiun', S.trackNodes(s).length);
     h += row('Pengguna/hari', num(G.stopUse ? G.stopUse[s.id] || 0 : 0));
     h += `<h3>Dilayani</h3><div class="list">`;
     for (const L of lines) h += `<div class="item" data-act="open" data-v="line:${L.id}"><i style="background:${L.color}"></i><div><b>${esc(L.name)}</b></div></div>`;
@@ -334,6 +335,7 @@
     if (!p) return h;
     h += T.locked ? `<label>Nama <input id="st-name" value="${esc(p.name)}"></label>` : row('Nama', esc(p.name));
     h += row('Tipe', B.MODES[p.mode].name);
+    h += row('Jalur dilayani', p.tracks.length > 1 ? `${p.tracks.length} jalur (peron di semua sisi)` : 'jalur tunggal', p.tracks.length > 1 ? 'good' : '');
     h += gusurHtml(p.g) + costRows(p.cost);
     for (const e of p.errors) h += `<p class="bad">${esc(e)}</p>`;
     if (T.locked) h += `<div class="btns"><button class="primary" data-act="station-build" ${p.errors.length ? 'disabled' : ''}>Bangun ${rp(p.cost.total)}</button><button class="ghost" data-act="plan-cancel">Batal</button></div>`;

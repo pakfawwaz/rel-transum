@@ -397,26 +397,29 @@
     }
     return yard[v] === 1;
   }
+  // a, b: a node or an array of nodes (a station's tracks); the route may leave from / arrive at any of them
   W.routeRail = function (a, b) {
-    if (a === b) return { nodes: [a], edges: [], len: 0, pts: [[W.rn[a].x, W.rn[a].y]] };
+    const As = Array.isArray(a) ? a : [a], Bs = new Set(Array.isArray(b) ? b : [b]);
+    const common = As.find((n) => Bs.has(n));
+    if (common !== undefined) return { nodes: [common], edges: [], len: 0, pts: [[W.rn[common].x, W.rn[common].y]] };
     const m = W.re.length * 2; // state s = edge*2 + dir; dir 0 = travelling a->b
     const dist = new Float64Array(m).fill(Infinity), prev = new Int32Array(m).fill(-1);
     const h = new RT.Heap(512);
     const cosMax = Math.cos((W.MAX_TURN * Math.PI) / 180);
     const head = (s) => { const e = W.re[s >> 1]; return (s & 1) ? e.a : e.b; };
     const tail = (s) => { const e = W.re[s >> 1]; return (s & 1) ? e.b : e.a; };
-    for (const id of W.rn[a].e) {
+    for (const a0 of As) for (const id of W.rn[a0].e) {
       const e = W.re[id];
       if (!W.railUsable(e)) continue;
-      const s = id * 2 + (e.a === a ? 0 : 1);
-      dist[s] = e.len; h.push(e.len, s);
+      const s = id * 2 + (e.a === a0 ? 0 : 1);
+      if (e.len < dist[s]) { dist[s] = e.len; h.push(e.len, s); }
     }
     let goal = -1;
     while (h.n) {
       const s = h.pop();
       if (h.lastKey > dist[s]) continue;
       const v = head(s);
-      if (v === b) { goal = s; break; }
+      if (Bs.has(v)) { goal = s; break; }
       const U = W.rn[tail(s)], V = W.rn[v];
       const free = inYard(v);
       const ix = V.x - U.x, iy = V.y - U.y, il = Math.hypot(ix, iy) || 1;
@@ -433,11 +436,32 @@
       }
     }
     if (goal < 0) return null;
-    const edges = [], nodes = [b];
+    const edges = [], nodes = [head(goal)];
     for (let s = goal; s >= 0; s = prev[s]) { edges.push(s >> 1); nodes.push(tail(s)); }
     nodes.reverse(); edges.reverse();
     const len = edges.reduce((acc, id) => acc + W.re[id].len, 0); // real length, without shunt penalties
     return { nodes, edges, len, pts: nodes.map((i) => [W.rn[i].x, W.rn[i].y]) };
+  };
+
+  // All tracks running through a station footprint centred at (x,y) along (ux,uy): one snap per
+  // parallel track (clustered by lateral offset), nearest first. Crossovers/branches at an angle are skipped.
+  W.tracksAt = function (x, y, ux, uy, hw) {
+    const found = [];
+    for (let i = 0; i < W.re.length; i++) {
+      const e = W.re[i];
+      if (e.dead) continue;
+      const A = W.rn[e.a], B = W.rn[e.b];
+      if (Math.min(A.x, B.x) - hw > x || Math.max(A.x, B.x) + hw < x || Math.min(A.y, B.y) - hw > y || Math.max(A.y, B.y) + hw < y) continue;
+      const q = RT.segDist(x, y, A.x, A.y, B.x, B.y);
+      if (q.d > hw) continue;
+      if (Math.abs(((B.x - A.x) * ux + (B.y - A.y) * uy) / (e.len || 1)) < 0.87) continue; // not parallel (>30°)
+      const off = (q.x - x) * -uy + (q.y - y) * ux; // signed sideways offset
+      found.push({ edge: i, t: q.t, x: q.x, y: q.y, d: q.d, off });
+    }
+    found.sort((p, q) => p.d - q.d);
+    const out = [];
+    for (const f of found) if (!out.some((o) => Math.abs(o.off - f.off) < 2.5)) out.push(f);
+    return out;
   };
 
   // contiguous chain of edges with the same status as `id`, stopping at junctions

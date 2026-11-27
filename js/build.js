@@ -107,9 +107,11 @@
     const near = RT.G.stops.find((s) => s.type === 'rail' && Math.hypot(s.x - snap.x, s.y - snap.y) < 500);
     if (near) errors.push(`Terlalu dekat dengan Stasiun ${near.name} (min. 500 m)`);
     if (e.st === 2) errors.push('Rel ini jalur mati — reaktivasi dulu');
-    const cost = { station: P.cost, gusur: g.cost * gusurMult() };
+    // every parallel track under the platform gets served (double track / passing loops)
+    const tracks = W.tracksAt(snap.x, snap.y, ux, uy, S.STATION_HW[mode] || P.hw);
+    const cost = { station: P.cost * (1 + 0.25 * Math.max(0, tracks.length - 1)), gusur: g.cost * gusurMult() };
     cost.total = cost.station + cost.gusur;
-    return { kind: 'station', snap, x: snap.x, y: snap.y, ux, uy, mode, P, gusur, g, cost, errors, name: name || W.nearestName(snap.x, snap.y) };
+    return { kind: 'station', snap, x: snap.x, y: snap.y, ux, uy, mode, P, gusur, g, cost, errors, tracks, name: name || W.nearestName(snap.x, snap.y) };
   };
   B.commitStation = function (plan, free) {
     const G = RT.G;
@@ -118,7 +120,8 @@
     const s = W.snapRail(plan.x, plan.y, 3);
     if (!s) return 'Rel tidak ditemukan';
     const n = W.railNodeAt(s);
-    S.addStop({ type: 'rail', x: W.rn[n].x, y: W.rn[n].y, node: n, name: plan.name, osm: false, mode: plan.mode, ux: plan.ux, uy: plan.uy });
+    const st = S.addStop({ type: 'rail', x: W.rn[n].x, y: W.rn[n].y, node: n, name: plan.name, osm: false, mode: plan.mode, ux: plan.ux, uy: plan.uy });
+    S.attachTracks(st);
     W.demolish(plan.gusur);
     if (!free) {
       S.spend(plan.cost.station, 'build');

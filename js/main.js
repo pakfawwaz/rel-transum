@@ -59,6 +59,7 @@
       }
       return o;
     });
+    for (const s of G.stops) if (s.type === 'rail') S.attachTracks(s);
     // stations that exist on this (bigger) map but weren't in the save
     for (const f of fresh) {
       if (G.stops.some((s) => s.type === 'rail' && Math.hypot(s.x - f.x, s.y - f.y) < 60)) continue;
@@ -81,7 +82,7 @@
     // KRL Yogyakarta–Solo Balapan, calling at every station along the real track
     const a = find('Yogyakarta'), b = find('Solo Balapan') || find('Brambanan');
     let ids = [];
-    const path = a && b && W.routeRail(a.node, b.node);
+    const path = a && b && W.routeRail(S.trackNodes(a), S.trackNodes(b));
     if (path) {
       // stations within 80 m of the path (double track: a station may sit on the other line), in path order
       const at = (s) => {
@@ -92,7 +93,7 @@
         }
         return best < 80 ? pos : -1;
       };
-      ids = rail.map((s) => [s, at(s)]).filter((p) => p[1] >= 0 && W.routeRail(p[0].node, a.node)).sort((p, q) => p[1] - q[1]).map((p) => p[0].id);
+      ids = rail.map((s) => [s, at(s)]).filter((p) => p[1] >= 0 && W.routeRail(S.trackNodes(p[0]), S.trackNodes(a))).sort((p, q) => p[1] - q[1]).map((p) => p[0].id);
     }
     if (ids.length < 2) ids = ['Yogyakarta', 'Lempuyangan', 'Maguwo', 'Brambanan'].map(find).filter(Boolean).map((s) => s.id);
     if (ids.length >= 2) {
