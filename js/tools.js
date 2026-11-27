@@ -9,7 +9,10 @@
     const G = RT.G;
     if (m === 'bus') T.draft = { veh: opts.veh || 'bus', pts: [], legs: [], error: null, color: nextColor(), count: 4 };
     else if (m === 'railline') T.draft = { veh: opts.veh || 'krl', pts: [], legs: [], error: null, color: nextColor(), count: 2 };
-    else if (m === 'track') T.draft = { mode: opts.trackMode || (T.draft && T.draft.mode) || 'grade', pts: [] };
+    else if (m === 'track') {
+      const prev = T.draft || {};
+      T.draft = { mode: opts.trackMode || prev.mode || 'grade', draw: prev.draw || 'free', pts: [], marks: [], ctrl: null, dir: null };
+    }
     else T.draft = null;
     void G;
     RT.UI.refresh();
@@ -142,16 +145,33 @@
       if (!s) return RT.UI.toast('Klik pada stasiun');
       addRailStop(s);
     } else if (T.mode === 'track') {
+      if (T.locked) return;
       onHover(sx, sy);
       const p = T.hover.pt;
       const d = T.draft;
-      if (d.pts.length) {
-        const q = d.pts[d.pts.length - 1];
-        if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 10) return T.finishTrack();
+      if (!d.pts.length) {
+        d.pts.push(p);
+        d.marks = [1];
+        // starting on existing rail: carry its direction so a branch leaves tangentially
+        d.dir = null; d.startAxis = null;
+        if (p[2] && T.hover.snap) {
+          const e = W.re[T.hover.snap.edge], A = W.rn[e.a], Bn = W.rn[e.b];
+          d.startAxis = [(Bn.x - A.x) / e.len, (Bn.y - A.y) / e.len];
+        }
+        RT.UI.refreshPanel();
+        return;
       }
-      d.pts.push(p);
-      if (d.pts.length >= 2) T.plan = B.planRail(d.pts, d.mode);
-      if (d.pts.length >= 2 && p[2]) T.finishTrack(); // snapped onto existing rail: done
+      const q = d.pts[d.pts.length - 1];
+      if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 10) return T.finishTrack();
+      if (d.draw === 'curve' && !d.ctrl) { d.ctrl = [T.hover.wx, T.hover.wy]; RT.UI.refreshPanel(); return; }
+      const add = T.segmentTo(p);
+      // 4th field 1 = sample inside a curve (radius-checked); clicked points are corners (angle-checked)
+      add.forEach((a, i) => d.pts.push(i === add.length - 1 ? [a[0], a[1], p[2]] : [a[0], a[1], 0, 1]));
+      d.ctrl = null;
+      d.marks.push(d.pts.length);
+      setDirFromEnd(d);
+      T.plan = B.planRail(d.pts, d.mode);
+      if (p[2]) T.finishTrack(); // landed on existing rail: done
       RT.UI.refreshPanel();
     } else if (T.mode === 'station' || T.mode === 'react') {
       if (T.plan) { T.locked = true; RT.UI.refreshPanel(); }
@@ -161,7 +181,17 @@
     if (T.mode === 'bus' || T.mode === 'railline') {
       T.draft.pts.pop(); T.draft.legs.pop(); T.draft.error = null; RT.UI.refreshPanel();
     } else if (T.mode === 'track') {
-      T.draft.pts.pop(); T.plan = T.draft.pts.length >= 2 ? B.planRail(T.draft.pts, T.draft.mode) : null; RT.UI.refreshPanel();
+      const d = T.draft;
+      T.locked = false;
+      if (d.ctrl) d.ctrl = null; // first undo the pending control point
+      else {
+        d.marks.pop();
+        d.pts.length = d.marks.length ? d.marks[d.marks.length - 1] : 0;
+        if (!d.pts.length) d.marks = [];
+        setDirFromEnd(d);
+      }
+      T.plan = d.pts.length >= 2 ? B.planRail(d.pts, d.mode) : null;
+      RT.UI.refreshPanel();
     } else if (T.locked) { T.locked = false; T.plan = null; RT.UI.refreshPanel(); }
     else T.setMode('select');
   }
@@ -212,6 +242,50 @@
     d.pts.push(s);
     RT.UI.refreshPanel();
   }
+  // ---------- track geometry: lurus / lengkung / bebas ----------
+  function setDirFromEnd(d) {
+    const n = d.pts.length;
+    if (n >= 2) {
+      const a = d.pts[n - 2], b = d.pts[n - 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      d.dir = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+    } else d.dir = null;
+  }
+  function bezier(p0, c, p1) {
+    const approx = Math.hypot(c[0] - p0[0], c[1] - p0[1]) + Math.hypot(p1[0] - c[0], p1[1] - c[1]);
+    const n = Math.max(2, Math.ceil(approx / 18));
+    const out = [];
+    for (let i = 1; i <= n; i++) {
+      const t = i / n, u = 1 - t;
+      out.push([u * u * p0[0] + 2 * u * t * c[0] + t * t * p1[0], u * u * p0[1] + 2 * u * t * c[1] + t * t * p1[1]]);
+    }
+    return out;
+  }
+  // points to append when the next segment ends at `p` (start point excluded)
+  T.segmentTo = function (p) {
+    const d = T.draft, last = d.pts[d.pts.length - 1];
+    if (d.draw === 'curve' && d.ctrl) return bezier(last, d.ctrl, p);
+    if (d.draw === 'free') {
+      let dir = d.dir;
+      if (!dir && d.startAxis) { // align with the track we branch off, facing the target
+        const s = d.startAxis, f = (p[0] - last[0]) * s[0] + (p[1] - last[1]) * s[1] >= 0 ? 1 : -1;
+        dir = [s[0] * f, s[1] * f];
+      }
+      if (dir) {
+        const dx = p[0] - last[0], dy = p[1] - last[1], D = Math.hypot(dx, dy);
+        const along = dx * dir[0] + dy * dir[1];
+        // tangent-continuous arc: control point on the incoming tangent
+        const k = along > 0 ? Math.min(D * 0.6, (D * D) / (2 * along)) : D * 0.35;
+        return bezier(last, [last[0] + dir[0] * k, last[1] + dir[1] * k], p);
+      }
+    }
+    return [[p[0], p[1]]];
+  };
+  T.setDraw = function (mode) {
+    const d = T.draft;
+    d.draw = mode; d.ctrl = null;
+    RT.UI.refreshPanel();
+  };
+
   T.finishTrack = function () {
     const d = T.draft;
     if (!d || d.pts.length < 2) return;
@@ -250,7 +324,9 @@
     } else if (T.mode === 'track') {
       const d = T.draft, M = B.MODES[d.mode];
       const pts = d.pts.map((p) => [p[0], p[1]]);
-      if (!T.locked && h && h.pt && pts.length) pts.push([h.pt[0], h.pt[1]]);
+      const hovering = !T.locked && h && h.pt && pts.length;
+      const waitingCtrl = d.draw === 'curve' && !d.ctrl;
+      if (hovering && !waitingCtrl) for (const q of T.segmentTo(h.pt)) pts.push(q);
       if (T.plan) { gusurMarks(T.plan.gusur); drawLinks(T.plan.links); }
       if (pts.length >= 2) {
         if (M.gusurR > 0) { c.strokeStyle = 'rgba(220,40,40,.15)'; c.lineWidth = M.gusurR * 2; RT.R.strokePts(c, pts); }
@@ -258,7 +334,17 @@
         if (d.mode === 'tunnel') c.setLineDash([px(5), px(4)]);
         RT.R.strokePts(c, pts); c.setLineDash([]);
       }
-      for (const p of d.pts) { c.beginPath(); c.arc(p[0], p[1], px(p[2] ? 6 : 4), 0, 7); c.fillStyle = p[2] ? '#2a9d8f' : '#fff'; c.fill(); c.strokeStyle = '#222'; c.lineWidth = px(1.5); c.stroke(); }
+      // curve guides: last point -> control -> cursor
+      if (hovering && d.draw === 'curve') {
+        const last = d.pts[d.pts.length - 1];
+        const guide = d.ctrl ? [last, d.ctrl, h.pt] : [last, h.pt];
+        c.strokeStyle = 'rgba(40,40,40,.55)'; c.lineWidth = px(1.5); c.setLineDash([px(4), px(4)]);
+        RT.R.strokePts(c, guide); c.setLineDash([]);
+        if (d.ctrl) { c.fillStyle = '#f2b134'; c.fillRect(d.ctrl[0] - px(5), d.ctrl[1] - px(5), px(10), px(10)); }
+      }
+      // only the clicked points get handles, not every curve sample
+      const handles = d.marks.map((m) => d.pts[m - 1]).filter(Boolean);
+      for (const p of handles) { c.beginPath(); c.arc(p[0], p[1], px(p[2] ? 6 : 4), 0, 7); c.fillStyle = p[2] ? '#2a9d8f' : '#fff'; c.fill(); c.strokeStyle = '#222'; c.lineWidth = px(1.5); c.stroke(); }
       if (!T.locked && h && h.pt) { c.beginPath(); c.arc(h.pt[0], h.pt[1], px(h.pt[2] ? 8 : 4), 0, 7); c.strokeStyle = h.pt[2] ? '#2a9d8f' : '#555'; c.lineWidth = px(2); c.stroke(); }
     } else if ((T.mode === 'station' || T.mode === 'react') && T.plan) {
       const p = T.plan;

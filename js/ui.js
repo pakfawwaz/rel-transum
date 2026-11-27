@@ -42,13 +42,14 @@
         T.draft.mode = v;
         if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, v);
         UI.refreshPanel(); break;
+      case 'track-draw': T.setDraw(v); break;
       case 'track-continue': T.locked = false; UI.refreshPanel(); break;
       case 'track-build': {
         const err = B.commitRail(T.plan);
         if (err) return UI.toast(err, 'bad');
         UI.toast(`Rel ${RT.fmtKm(T.plan.len)} dibangun${T.plan.made ? `, ${T.plan.made} wesel tersambung` : ''}${T.plan.g.n ? ` — ${num(T.plan.g.n)} bangunan digusur` : ''}`, 'good');
         RT.R.baseDirty = true; RT.save();
-        T.setMode('track', { trackMode: T.draft.mode });
+        T.setMode('track');
         break;
       }
       case 'plan-cancel': T.locked = false; T.plan = null; UI.refreshPanel(); break;
@@ -308,10 +309,12 @@
     const d = T.draft, p = T.plan;
     let h = `<h2>🛤 Bangun rel</h2><div class="seg">${Object.entries(B.MODES).map(([k, m]) =>
       `<button data-act="track-mode" data-v="${k}" class="${d.mode === k ? 'on' : ''}">${m.name}<small>${rp(m.perKm)}/km</small></button>`).join('')}</div>`;
-    h += `<p class="hint">Klik titik-titik jalur. Mulai/akhiri di rel yang ada (titik hijau = nyambung). Klik dua kali / Enter untuk selesai. ${d.mode === 'grade' ? 'Di atas tanah: gusur koridor ±9 m.' : d.mode === 'elev' ? 'Layang: gusur hanya bangunan yang kena tiang.' : 'Bawah tanah: tanpa gusur, tapi mahal.'}</p>`;
+    const DRAW = { straight: ['📏 Lurus', 'Klik titik demi titik, garis lurus.'], curve: ['⌒ Lengkung', 'Klik titik kontrol (kotak kuning), lalu titik ujung.'], free: ['〰 Bebas', 'Tiap ruas melengkung mengikuti arah ruas sebelumnya. Mulai dari rel yang ada = cabang menyatu halus.'] };
+    h += `<div class="seg">${Object.entries(DRAW).map(([k, v]) => `<button data-act="track-draw" data-v="${k}" class="${d.draw === k ? 'on' : ''}">${v[0]}</button>`).join('')}</div>`;
+    h += `<p class="hint">${DRAW[d.draw][1]}${d.draw === 'curve' && d.ctrl ? ' <b>Sekarang klik titik ujung.</b>' : ''} Mulai/akhiri di rel yang ada (titik hijau = nyambung). Klik dua kali / Enter untuk selesai, klik kanan untuk mundur. ${d.mode === 'grade' ? 'Di atas tanah: gusur koridor ±9 m.' : d.mode === 'elev' ? 'Layang: gusur hanya bangunan yang kena tiang.' : 'Bawah tanah: tanpa gusur, tapi mahal.'}</p>`;
     if (p && d.pts.length >= 2) {
       h += row('Panjang', RT.fmtKm(p.len));
-      h += row('Tikungan tertajam', `${Math.round(p.turn)}°`, p.turn > 70 ? 'bad' : p.turn > 45 ? 'warn' : '');
+      if (isFinite(p.minR)) h += row('Radius tikungan terkecil', `${Math.round(p.minR)} m`, p.minR < B.MIN_RADIUS ? 'bad' : p.minR < 250 ? 'warn' : 'good');
       if (p.water.n) h += row('Melintasi sungai', `${p.water.n}× ${esc(p.water.names.join(', '))}`);
       if (p.roads) h += row('Memotong jalan besar', `${p.roads}×`);
       h += gusurHtml(p.g) + costRows(p.cost);

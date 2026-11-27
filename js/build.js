@@ -21,16 +21,22 @@
   function gusurMult() { return RT.G.approval < 25 ? 1.6 : RT.G.approval < 40 ? 1.25 : 1; }
   B.gusurMult = gusurMult;
 
-  function maxTurn(pts) {
-    let worst = 0;
+  B.MIN_RADIUS = 120; // metres; tighter than this and trains can't take the curve
+  // sharpest single bend (degrees) and the tightest radius implied by consecutive segments
+  function curveStats(pts) {
+    let worst = 0, minR = Infinity;
     for (let i = 1; i < pts.length - 1; i++) {
+      const l1 = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      const l2 = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      if (l1 < 0.5 || l2 < 0.5) continue;
       const a1 = Math.atan2(pts[i][1] - pts[i - 1][1], pts[i][0] - pts[i - 1][0]);
       const a2 = Math.atan2(pts[i + 1][1] - pts[i][1], pts[i + 1][0] - pts[i][0]);
       let d = Math.abs(a2 - a1);
       if (d > Math.PI) d = 2 * Math.PI - d;
       worst = Math.max(worst, (d * 180) / Math.PI);
+      if (d > 0.01 && pts[i][3]) minR = Math.min(minR, Math.min(l1, l2) / (2 * Math.sin(d / 2)));
     }
-    return worst;
+    return { turn: worst, minR };
   }
 
   // pts: [[x,y,snapped], ...] in metres; snapped=1 means the point sits on existing rail
@@ -38,11 +44,11 @@
     const M = B.MODES[mode];
     const line = pts.map((p) => [p[0], p[1]]);
     const len = RT.polyLen(line);
+    const { turn, minR } = curveStats(pts);
     const gusur = W.buildingsAlong(line, M.gusurR);
     const g = W.gusurSummary(gusur);
     const water = W.waterCrossings(line);
     const roads = mode === 'grade' ? W.roadCrossings(line) : 0;
-    const turn = maxTurn(line);
     // free ends that will merge into nearby track automatically
     const links = [];
     if (pts.length >= 2) for (const [i, j] of [[0, 1], [pts.length - 1, pts.length - 2]]) {
@@ -60,8 +66,9 @@
     cost.total = cost.track + cost.bridge + cost.crossing + cost.gusur + cost.links;
     const errors = [];
     if (len < 50) errors.push('Rel terlalu pendek');
-    if (turn > 70) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°) — tambah titik belok`);
-    return { kind: 'rail', mode, pts, line, len, gusur, g, water, roads, turn, cost, errors, links };
+    if (turn > 70) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°) — pakai mode Lengkung/Bebas`);
+    else if (minR < B.MIN_RADIUS) errors.push(`Radius tikungan ${Math.round(minR)} m — minimal ${B.MIN_RADIUS} m`);
+    return { kind: 'rail', mode, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links };
   };
 
   B.commitRail = function (plan, free) {
