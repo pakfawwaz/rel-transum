@@ -12,10 +12,17 @@ powershell -ExecutionPolicy Bypass -File serve.ps1
 Then open http://localhost:8791. On Heroku, `server.js` serves the same files gzipped.
 
 ## Map data
-- `tools/fetch-osm.ps1` downloads roads, rail, rivers, buildings, POIs and place names from Overpass into `raw/`. The `raw/` folder is git-ignored.
-- `tools/build-data.ps1` packs them into `data/yogyakarta.json`. Coordinates are converted to local metres.
+The game loads `data/diy.json` (meta) + `data/diy.bin` (typed arrays): all of DI Yogyakarta plus the Klaten–Solo
+part of the box, with ~225k roads and ~1.87M buildings. `?map=yogyakarta` loads the older city-only file.
 
-To add another city, change the bbox in both scripts and the data file name in `js/main.js`.
+1. `tools/fetch-osm.ps1` (city) and `tools/fetch-diy.ps1 -Worker 0|1|2` (region, 3 parallel workers, tiles split
+   automatically when Overpass times out) download into `raw/`, which is git-ignored.
+2. Run `serve.ps1`, open http://localhost:8791/tools/build.html and press *Build*. It merges and de-duplicates
+   the raw files, simplifies road geometry (2 m), quantises coordinates to 1.5 m, and saves `data/diy.*`
+   through the dev-only PUT endpoint of `serve.ps1`.
+
+Saves remember the map projection and data build. On load, they are moved into the current map's
+coordinates, and bus stops are re-attached to the rebuilt road graph.
 
 ## Code
 | file | role |

@@ -8,9 +8,9 @@
     angkot: { name: 'Angkot', kind: 'bus', cap: 12, price: 280e6, opDay: 420e3, maxCls: 5, speedF: 1.0, fare: 4000, icon: '🚐' },
     bus: { name: 'Bus Sedang', kind: 'bus', cap: 40, price: 1.4e9, opDay: 1.5e6, maxCls: 4, speedF: 0.95, fare: 4000, icon: '🚌' },
     brt: { name: 'Bus Besar', kind: 'bus', cap: 85, price: 3.0e9, opDay: 2.6e6, maxCls: 3, speedF: 0.92, fare: 4000, icon: '🚍' },
-    krd: { name: 'KRD (4 kereta)', kind: 'rail', cap: 650, price: 48e9, opDay: 11e6, speed: 55, fare: 8000, icon: '🚆' },
-    krl: { name: 'KRL (8 kereta)', kind: 'rail', cap: 1700, price: 135e9, opDay: 22e6, speed: 60, fare: 8000, icon: '🚈' },
-    lrt: { name: 'LRT (3 kereta)', kind: 'rail', cap: 480, price: 60e9, opDay: 8e6, speed: 45, fare: 7000, icon: '🚝' },
+    krd: { name: 'KRD (4 kereta)', kind: 'rail', cap: 650, price: 48e9, opDay: 8e6, speed: 55, fare: 8000, icon: '🚆' },
+    krl: { name: 'KRL (8 kereta)', kind: 'rail', cap: 1700, price: 135e9, opDay: 15e6, speed: 60, fare: 8000, icon: '🚈' },
+    lrt: { name: 'LRT (3 kereta)', kind: 'rail', cap: 480, price: 60e9, opDay: 6e6, speed: 45, fare: 7000, icon: '🚝' },
   };
   S.HALTE_COST = 60e6;
   S.LINE_PERMIT = 150e6;
@@ -158,18 +158,21 @@
     const nC = W.cW * W.cH;
     const access = new Array(nC);
     const served = G.stops.filter((s) => G.lines.some((L) => !L.broken && L.stops.includes(s.id)));
-    for (let c = 0; c < nC; c++) {
-      const x = W.cellX[c], y = W.cellY[c];
-      let list = null;
-      for (const s of served) {
-        const d = Math.hypot(s.x - x, s.y - y);
+    // stop-centric: each stop visits only the cells within its reach
+    const C = W.CELL;
+    for (const s of served) {
+      const R = s.type === 'bus' ? 550 : 3200;
+      const i0 = Math.max(0, Math.floor((s.x - R) / C)), i1 = Math.min(W.cW - 1, Math.floor((s.x + R) / C));
+      const j0 = Math.max(0, Math.floor((s.y - R) / C)), j1 = Math.min(W.cH - 1, Math.floor((s.y + R) / C));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const c = j * W.cW + i;
+        const d = Math.hypot(s.x - W.cellX[c], s.y - W.cellY[c]);
         let w = -1;
         if (s.type === 'bus') { if (d < 550) w = (d * 1.3) / 75 + 0.5; }
         else if (d < 1100) w = (d * 1.3) / 75 + 2;
         else if (d < 3200) w = 6 + (d * 1.3) / 330 + 6000 / VOT; // ojol / feeder from the station
-        if (w >= 0) (list || (list = [])).push([s.id, w, d < 1100 ? 1 : 0]);
+        if (w >= 0) (access[c] || (access[c] = [])).push([s.id, w, d < 1100 ? 1 : 0]);
       }
-      access[c] = list;
     }
     NET = { adj, lineInfo, access, nNodes: adj.length };
     G.netDirty = false;
@@ -177,20 +180,77 @@
 
   S.coverage = () => (NET ? NET.access : null);
 
+  // Gravity model: destination weight jobs * exp(-d^2 / 2σ^2). Its per-origin normaliser
+  // D[o] = Σ_d jobs_d w(d) is a Gaussian blur of the jobs grid, done as two 1-D passes.
+  const SIGMA = 5000;
+  // long tail: a wide Gaussian (σ 25 km) for commuting between towns (Jogja–Solo, Wates, Wonosari);
+  // LONG_W is set so these make up roughly a tenth of trips
+  const SIGMA_L = 25000, LONG_W = 0.0045, COARSE = 2000;
+  S.gravityWeight = (d2) => Math.exp(-d2 / (2 * SIGMA * SIGMA)) + LONG_W * Math.exp(-d2 / (2 * SIGMA_L * SIGMA_L));
+  function longNorm() {
+    // jobs summed into 2 km blocks, blurred with the wide kernel, read back per cell
+    const f = COARSE / W.CELL, cw = Math.ceil(W.cW / f), ch = Math.ceil(W.cH / f);
+    const J = new Float64Array(cw * ch);
+    for (let y = 0; y < W.cH; y++) for (let x = 0; x < W.cW; x++) J[Math.floor(y / f) * cw + Math.floor(x / f)] += W.cellJobs[y * W.cW + x];
+    const r = Math.ceil((3 * SIGMA_L) / COARSE), k = new Float64Array(2 * r + 1);
+    for (let i = -r; i <= r; i++) k[i + r] = Math.exp(-((i * COARSE) ** 2) / (2 * SIGMA_L * SIGMA_L));
+    const tmp = new Float64Array(cw * ch), out = new Float64Array(cw * ch);
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      let s = 0;
+      for (let i = Math.max(-r, -x); i <= Math.min(r, cw - 1 - x); i++) s += J[y * cw + x + i] * k[i + r];
+      tmp[y * cw + x] = s;
+    }
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      let s = 0;
+      for (let i = Math.max(-r, -y); i <= Math.min(r, ch - 1 - y); i++) s += tmp[(y + i) * cw + x] * k[i + r];
+      out[y * cw + x] = s;
+    }
+    return (c) => out[Math.floor(Math.floor(c / W.cW) / f) * cw + Math.floor((c % W.cW) / f)];
+  }
+  function* gravityNorm() { // generator: yields every few rows so it can be time-sliced
+    const cw = W.cW, ch = W.cH, C = W.CELL, J = W.cellJobs;
+    const r = Math.ceil((3 * SIGMA) / C);
+    const k = new Float64Array(2 * r + 1);
+    for (let i = -r; i <= r; i++) k[i + r] = Math.exp(-((i * C) ** 2) / (2 * SIGMA * SIGMA));
+    const tmp = new Float64Array(cw * ch), out = new Float64Array(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        let s = 0;
+        for (let i = Math.max(-r, -x); i <= Math.min(r, cw - 1 - x); i++) s += J[y * cw + x + i] * k[i + r];
+        tmp[y * cw + x] = s;
+      }
+      if (y % 24 === 23) yield;
+    }
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        let s = 0;
+        for (let i = Math.max(-r, -y); i <= Math.min(r, ch - 1 - y); i++) s += tmp[(y + i) * cw + x] * k[i + r];
+        out[y * cw + x] = s;
+      }
+      if (y % 24 === 23) yield;
+    }
+    const long = longNorm();
+    for (let c = 0; c < out.length; c++) out[c] += LONG_W * long(c);
+    return out;
+  }
+
   // commuters from beyond the map edge (one-way trips/day that would come in by rail)
+  // commuters from outside DIY enter by rail at border gateways; the served station nearest
+  // a gateway (within 8 km) picks them up
   S.REGIONS = [
-    { side: 'E', name: 'Klaten – Solo', trips: 9000, km: 25 },
-    { side: 'W', name: 'Kulon Progo – Kutoarjo', trips: 4500, km: 22 },
-    { side: 'N', name: 'Sleman – Magelang', trips: 8000, km: 14 },
-    { side: 'S', name: 'Bantul', trips: 6500, km: 10 },
+    // the map box already holds Klaten and Solo, so the east gateway sits beyond Solo
+    { name: 'Sragen – Madiun', lon: 110.87, lat: -7.56, trips: 3500, km: 25 },
+    { name: 'Purworejo – Kutoarjo', lon: 109.99, lat: -7.85, trips: 4500, km: 20 },
+    { name: 'Magelang', lon: 110.25, lat: -7.52, trips: 7000, km: 12 },
   ];
   S.regionalZones = function () {
-    const G = RT.G, out = [];
+    const G = RT.G, out = [], P = W.proj;
     const served = G.stops.filter((s) => s.type === 'rail' && G.lines.some((L) => !L.broken && L.stops.includes(s.id)));
     for (const r of S.REGIONS) {
-      let best = null, bd = 3500;
+      const gx = (r.lon - P.lonW) * P.kx, gy = (P.latN - r.lat) * P.ky;
+      let best = null, bd = 8000;
       for (const s of served) {
-        const d = r.side === 'E' ? W.w - s.x : r.side === 'W' ? s.x : r.side === 'N' ? s.y : W.h - s.y;
+        const d = Math.hypot(s.x - gx, s.y - gy);
         if (d < bd) { bd = d; best = s; }
       }
       if (best) out.push({ ...r, stop: best, km: r.km + bd / 1000 });
@@ -198,7 +258,20 @@
     return out;
   };
 
-  S.assign = function () {
+  // The assignment is a generator so the game loop can run it a few ms per frame (S.assignStep);
+  // S.assign runs it to completion. Results are written only at the end, so a half-done pass is invisible.
+  S.assign = function () { const g = S.assignGen(); while (!g.next().done); };
+  let job = null, gravCache = null;
+  S.startAssign = function () { if (!NET || RT.G.netDirty) S.buildNet(); job = S.assignGen(); };
+  S.assignStep = function (budgetMs) {
+    if (!job) return false;
+    const t0 = performance.now();
+    while (performance.now() - t0 < budgetMs) if (job.next().done) { job = null; return true; }
+    return false;
+  };
+  S.assignBusy = () => !!job;
+  S.cancelAssign = () => { job = null; };
+  S.assignGen = function* () {
     const G = RT.G;
     if (!NET) S.buildNet();
     const { adj, lineInfo, access, nNodes } = NET;
@@ -212,16 +285,19 @@
     const edgeFlowSeg = lineInfo.map((li) => new Float64Array(li.n));
     const stopUse = new Float64Array(G.stops.length);
     let totalTrips = 0, transitTrips = 0, coveredPop = 0;
+    // only destinations reachable by the network matter for transit trips
     const destCells = [];
-    for (let c = 0; c < nC; c++) if (jobs[c] > 1) destCells.push(c);
+    for (let c = 0; c < nC; c++) if (jobs[c] > 1 && access[c]) destCells.push(c);
     const predEdge = new Array(nNodes);
+    // the normaliser only changes when buildings are demolished
+    if (!gravCache || gravCache.v !== W.cellsVersion) { const v = W.cellsVersion; gravCache = { v, D: yield* gravityNorm() }; }
+    const Dg = gravCache.D;
 
     // one origin: P trips/day from (ox,oy) entering the network via `acc`.
     // extraM: metres travelled before reaching the map (regional zones); mult scales trips (return legs)
     function runOrigin(oCell, ox, oy, P, acc, extraM, mult) {
-      let D = 0;
-      for (const d of destCells) D += jobs[d] * Math.exp(-Math.hypot(cx[d] - ox, cy[d] - oy) / 4500);
-      if (D <= 0) return;
+      const D = Dg[oCell >= 0 ? oCell : W.cellIndex(ox, oy)];
+      if (!(D > 0)) return;
       dist.fill(Infinity); sink.fill(0); rode.fill(0);
       heap.clear();
       for (const [s, w] of acc) if (w < dist[s]) { dist[s] = w; predN[s] = -1; predEdge[s] = null; heap.push(w, s); }
@@ -249,7 +325,7 @@
         const Cm = (dm * 1.35) / 330 + 8 + (dm / 1000 * 350 + 3000) / VOT;
         const share = 0.55 / (1 + Math.exp(0.085 * (best + (extraM ? extraM / 900 : 0) - Cm)));
         if (share < 0.004) continue;
-        const trips = (P * jobs[d] * Math.exp(-dd / 4500)) / D * share * mult;
+        const trips = (P * jobs[d] * S.gravityWeight(dd * dd)) / D * share * mult;
         sink[bs] += trips;
         transitTrips += trips;
       }
@@ -268,6 +344,7 @@
       }
     }
 
+    let work = 0;
     for (let o = 0; o < nC; o++) {
       if (pop[o] < 1) continue;
       const P = pop[o] * 1.7;
@@ -276,6 +353,7 @@
       if (!acc) continue;
       if (acc.some((a) => a[2])) coveredPop += pop[o];
       runOrigin(o, cx[o], cy[o], P, acc, 0, 1);
+      if (++work % 12 === 0) yield;
     }
     // regional commuters from outside the map board at the served station nearest each edge
     for (const z of S.regionalZones()) {

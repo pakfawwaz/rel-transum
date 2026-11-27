@@ -6,23 +6,46 @@
   const ROAD_FILL = ['#f4a95f', '#ffd36e', '#fff0a6', '#ffffff', '#ffffff', '#ffffff'];
   const ROAD_W = [17, 14, 11, 9, 7, 5];
   const ROAD_MINPX = [2.6, 2.1, 1.6, 1.2, 0.9, 0.7];
-  const ROAD_MINZ = [0, 0, 0, 0.035, 0.07, 0.14];
+  const ROAD_MINZ = [0, 0, 0.012, 0.03, 0.07, 0.14];
   const BLD_FILL = ['#d9cfc1', '#e6c7a1', '#cbc3dc', '#e8b7b0', '#b5d7bd'];
 
   R.cam = { x: 0, y: 0, z: 0.08 };
   R.overlay = 'none';
   let cv, ctx, base, bctx, dpr = 1, vw = 0, vh = 0;
-  let roadPaths, waterPath, baseKey = '';
+  let roadPaths, waterPath, baseKey = '', tW = 0, tH = 0;
+  const TILE = 2000;
+  function strokeRoads(c, k) {
+    const [x0, y0] = R.toWorld(0, 0), [x1, y1] = R.toWorld(vw, vh);
+    const pad = 2; // segments are filed under their first point; long ones can reach 2 tiles over
+    const i0 = Math.max(0, Math.floor(x0 / TILE) - pad), i1 = Math.min(tW - 1, Math.floor(x1 / TILE) + pad);
+    const j0 = Math.max(0, Math.floor(y0 / TILE) - pad), j1 = Math.min(tH - 1, Math.floor(y1 / TILE) + pad);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const p = roadPaths[(j * tW + i) * 6 + k];
+      if (p) c.stroke(p);
+    }
+  }
   R.baseDirty = true;
 
   R.init = function (canvas) {
     cv = canvas; ctx = cv.getContext('2d');
     base = document.createElement('canvas'); bctx = base.getContext('2d');
-    roadPaths = [0, 1, 2, 3, 4, 5].map(() => new Path2D());
+    // roads in TILE-sized chunks, one Path2D per class per tile, so only visible tiles get stroked
+    tW = Math.ceil(W.w / TILE) + 1; tH = Math.ceil(W.h / TILE) + 1;
+    roadPaths = new Array(tW * tH * 6).fill(null);
     for (const r of W.roads) {
-      const p = roadPaths[r[0]];
-      p.moveTo(W.nodeX[r[3]], W.nodeY[r[3]]);
-      for (let i = 4; i < r.length; i++) p.lineTo(W.nodeX[r[i]], W.nodeY[r[i]]);
+      const c = r[0];
+      let cur = -1, p = null;
+      for (let i = 4; i < r.length; i++) {
+        const a = r[i - 1], b = r[i];
+        const tx = Math.min(tW - 1, Math.max(0, Math.floor(W.nodeX[a] / TILE))), ty = Math.min(tH - 1, Math.max(0, Math.floor(W.nodeY[a] / TILE)));
+        const t = (ty * tW + tx) * 6 + c;
+        if (t !== cur) {
+          p = roadPaths[t] || (roadPaths[t] = new Path2D());
+          p.moveTo(W.nodeX[a], W.nodeY[a]);
+          cur = t;
+        }
+        p.lineTo(W.nodeX[b], W.nodeY[b]);
+      }
     }
     waterPath = new Path2D();
     for (const w of W.water) {
@@ -30,8 +53,11 @@
       for (let i = 2; i < w.pts.length; i += 2) waterPath.lineTo(w.pts[i], w.pts[i + 1]);
     }
     R.resize();
-    R.cam.x = W.w * 0.5; R.cam.y = W.h * 0.47;
-    R.cam.z = Math.min(vw / W.w, vh / W.h) * 1.15;
+    // start over Kota Yogyakarta (~16 km across) rather than the whole region
+    const P = W.proj;
+    R.cam.x = Math.max(0, Math.min(W.w, (110.37 - P.lonW) * P.kx));
+    R.cam.y = Math.max(0, Math.min(W.h, (P.latN + 7.795) * P.ky));
+    R.cam.z = Math.min(vw, vh) / 16000;
   };
   R.resize = function () {
     dpr = window.devicePixelRatio || 1;
@@ -45,7 +71,7 @@
   R.toScreen = (x, y) => [(x - R.cam.x) * R.cam.z + vw / 2, (y - R.cam.y) * R.cam.z + vh / 2];
   R.zoomAt = function (sx, sy, f) {
     const [wx, wy] = R.toWorld(sx, sy);
-    R.cam.z = Math.max(0.02, Math.min(6, R.cam.z * f));
+    R.cam.z = Math.max(Math.min(0.02, 0.8 * Math.min(vw / W.w, vh / W.h)), Math.min(6, R.cam.z * f));
     R.cam.x = wx - (sx - vw / 2) / R.cam.z;
     R.cam.y = wy - (sy - vh / 2) / R.cam.z;
     R.clampCam();
@@ -95,23 +121,29 @@
       if (z < ROAD_MINZ[k]) continue;
       c.strokeStyle = z > 0.2 ? '#c8bca9' : '#d6ccbb';
       c.lineWidth = Math.max(px(ROAD_MINPX[k] + 1.2), ROAD_W[k] + px(1.2));
-      c.stroke(roadPaths[k]);
+      strokeRoads(c, k);
     }
     for (let k = 5; k >= 0; k--) {
       if (z < ROAD_MINZ[k]) continue;
       c.strokeStyle = ROAD_FILL[k];
       c.lineWidth = Math.max(px(ROAD_MINPX[k]), ROAD_W[k]);
-      c.stroke(roadPaths[k]);
+      strokeRoads(c, k);
     }
     drawRail(c);
     // place labels
     if (z < 1.2) {
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
       c.textAlign = 'center'; c.textBaseline = 'middle';
-      for (const p of W.places) {
-        if (p.rank > (z < 0.06 ? 1 : z < 0.15 ? 2 : 3)) continue;
+      const taken = []; // simple label collision: skip a label overlapping one already drawn
+      const maxRank = z < 0.06 ? 1 : z < 0.15 ? 2 : 3;
+      for (const p of W.placesByRank) {
+        if (p.rank > maxRank) break;
         const [sx, sy] = R.toScreen(p.x, p.y);
         if (sx < -50 || sy < -20 || sx > vw + 50 || sy > vh + 20) continue;
+        const hw = p.name.length * 3.4 + 6;
+        if (taken.some((t) => Math.abs(t[0] - sx) < t[2] + hw && Math.abs(t[1] - sy) < 14)) continue;
+        taken.push([sx, sy, hw]);
+        if (taken.length > 220) break;
         c.font = `${p.rank <= 1 ? '600 13px' : 'italic 11px'} system-ui, sans-serif`;
         c.lineWidth = 3; c.strokeStyle = 'rgba(243,239,231,.85)'; c.strokeText(p.name, sx, sy);
         c.fillStyle = p.rank <= 1 ? '#6b5f4f' : '#8a7d6b'; c.fillText(p.name, sx, sy);

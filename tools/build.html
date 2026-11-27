@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rel Transum – data build</title>
+<style>body{font:13px/1.4 monospace;background:#111;color:#ddd;padding:16px}button{font:inherit;padding:6px 12px}</style>
+</head>
+<body>
+<h3>Build data/&lt;region&gt;.json + .bin from raw/ (run via serve.ps1)</h3>
+<button id="go">Build DIY</button>
+<pre id="log"></pre>
+<script>
+'use strict';
+// Packs raw OSM downloads (raw/roads_*.json, raw/diy_*.json, buildings csv ...) into
+//   data/diy.json  – meta: projection, names, rail, stations, water, POIs, places, section table
+//   data/diy.bin   – typed arrays: road node coords, road ways, buildings
+const REGION = { id: 'diy', name: 'DI Yogyakarta & sekitarnya', S: -8.22, W: 110.00, N: -7.53, E: 110.85, Q: 1.5, popTarget: 5.2e6 }; // DIY 3.7 M + the parts of Klaten, Solo, Sukoharjo, Magelang inside the box
+const logEl = document.getElementById('log');
+const log = (...a) => { logEl.textContent += a.join(' ') + '\n'; console.log(...a); };
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+async function build() {
+  const t0 = performance.now();
+  const R = REGION;
+  const latMid = (R.S + R.N) / 2;
+  const kx = 111320 * Math.cos((latMid * Math.PI) / 180), ky = 110574;
+  const X = (lon) => (lon - R.W) * kx, Y = (lat) => (R.N - lat) * ky;
+  const qx = (lon) => Math.max(0, Math.min(65535, Math.round(X(lon) / R.Q)));
+  const qy = (lat) => Math.max(0, Math.min(65535, Math.round(Y(lat) / R.Q)));
+  const files = await (await fetch('/__ls?dir=raw')).json();
+  const pick = (re) => files.filter((f) => re.test(f)).sort();
+  const names = [], nameIdx = new Map();
+  const nameId = (n) => { if (!n) return -1; if (!nameIdx.has(n)) { nameIdx.set(n, names.length); names.push(n); } return nameIdx.get(n); };
+
+  // ---------- roads ----------
+  const ROADCLS = { motorway: 0, trunk: 0, motorway_link: 0, trunk_link: 0, primary: 1, primary_link: 1, secondary: 2, secondary_link: 2, tertiary: 3, tertiary_link: 3, unclassified: 4, residential: 5, living_street: 5 };
+  const lonOf = new Map(), latOf = new Map(); // osm node id -> coords (roads + rail)
+  const ways = []; const seenWay = new Set();
+  for (const f of pick(/^(diy_)?roads_.*\.json$/)) {
+    const j = await (await fetch('/raw/' + f)).json();
+    for (const el of j.elements) if (el.type === 'node') { lonOf.set(el.id, el.lon); latOf.set(el.id, el.lat); }
+    for (const el of j.elements) {
+      if (el.type !== 'way' || seenWay.has(el.id)) continue;
+      const t = el.tags || {}, cls = ROADCLS[t.highway];
+      if (cls === undefined) continue;
+      seenWay.add(el.id);
+      const ow = t.oneway === 'yes' || t.oneway === '1' || t.junction === 'roundabout' ? 1 : t.oneway === '-1' ? -1 : 0;
+      ways.push({ cls, ow, name: nameId(t.name), nodes: el.nodes });
+    }
+    log(f, '→ ways', ways.length, 'nodes', lonOf.size); await tick();
+  }
+  // shared nodes (junctions) must survive simplification
+  const uses = new Map();
+  for (const w of ways) for (const n of w.nodes) uses.set(n, (uses.get(n) || 0) + 1);
+  for (const w of ways) { uses.set(w.nodes[0], 9); uses.set(w.nodes[w.nodes.length - 1], 9); }
+  function simplify(nodes) {
+    // Douglas-Peucker (2 m) between fixed nodes
+    const pts = nodes.filter((n) => lonOf.has(n));
+    const keep = new Uint8Array(pts.length);
+    const xy = pts.map((n) => [X(lonOf.get(n)), Y(latOf.get(n))]);
+    const dp = (a, b) => {
+      let md = 0, mi = -1;
+      const [ax, ay] = xy[a], [bx, by] = xy[b], dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1;
+      for (let i = a + 1; i < b; i++) {
+        const d = Math.abs((xy[i][0] - ax) * dy - (xy[i][1] - ay) * dx) / L;
+        if (d > md) { md = d; mi = i; }
+      }
+      if (md > 2 && mi > 0) { keep[mi] = 1; dp(a, mi); dp(mi, b); }
+    };
+    let last = 0; keep[0] = 1;
+    for (let i = 1; i < pts.length; i++) if (uses.get(pts[i]) > 1 || i === pts.length - 1) { keep[i] = 1; dp(last, i); last = i; }
+    return pts.filter((_, i) => keep[i]);
+  }
+  // pool: node ids in first-use order so consecutive refs are +1
+  const pool = new Map(), PX = [], PY = [];
+  const poolId = (n) => {
+    let i = pool.get(n);
+    if (i === undefined) { i = PX.length; pool.set(n, i); PX.push(qx(lonOf.get(n))); PY.push(qy(latOf.get(n))); }
+    return i;
+  };
+  const wayMeta = [], wayCnt = [], refs = [];
+  let refTotal = 0;
+  for (const w of ways) {
+    const s = simplify(w.nodes);
+    const ids = [];
+    for (const n of s) { const i = poolId(n); if (ids[ids.length - 1] !== i) ids.push(i); }
+    if (ids.length < 2) continue;
+    wayMeta.push(w.cls | ((w.ow + 1) << 3) | ((w.name + 1) << 5));
+    wayCnt.push(ids.length);
+    refs.push(ids); refTotal += ids.length;
+  }
+  log('roads kept', wayMeta.length, 'pool nodes', PX.length, 'refs', refTotal); await tick();
+  // varint zigzag deltas
+  const refBuf = new Uint8Array(refTotal * 5); let rp = 0, prev = 0;
+  for (const ids of refs) for (const i of ids) {
+    let d = i - prev; prev = i;
+    let z = d >= 0 ? d * 2 : -d * 2 - 1;
+    while (z >= 128) { refBuf[rp++] = (z & 127) | 128; z = Math.floor(z / 128); }
+    refBuf[rp++] = z;
+  }
+
+  // ---------- rail ----------
+  const RAILST = { rail: 0, light_rail: 0, subway: 0, narrow_gauge: 0, construction: 1, disused: 2, abandoned: 2 };
+  const rail = [], stations = [], seenSt = new Set(), seenRail = new Set();
+  for (const f of pick(/^(diy_)?rail\.json$/)) {
+    const j = await (await fetch('/raw/' + f)).json();
+    for (const el of j.elements) if (el.type === 'node' && el.lat !== undefined) { lonOf.set(el.id, el.lon); latOf.set(el.id, el.lat); }
+    for (const el of j.elements) {
+      const t = el.tags; if (!t) continue;
+      if (el.type === 'way' && !seenRail.has(el.id)) {
+        let st = RAILST[t.railway]; if (st === undefined) continue;
+        seenRail.add(el.id);
+        if (st === 0 && ['yard', 'siding', 'spur', 'crossover'].includes(t.service)) st = 3;
+        const ids = el.nodes.filter((n) => lonOf.has(n)).map(poolId);
+        if (ids.length >= 2) rail.push([st, nameId(t.name), ...ids]);
+      } else if (el.type === 'node' && (t.railway === 'station' || t.railway === 'halt')) {
+        const nm = t.name || t['name:id'];
+        if (!nm || seenSt.has(nm) || t.station === 'subway') continue;
+        seenSt.add(nm);
+        stations.push([Math.round(X(el.lon)), Math.round(Y(el.lat)), nameId(nm), t.railway === 'halt' ? 1 : 0]);
+      }
+    }
+  }
+  log('rail ways', rail.length, 'stations', stations.length, stations.map((s) => names[s[2]]).join(', ')); await tick();
+
+  // ---------- water ----------
+  const water = []; const seenW = new Set();
+  for (const f of pick(/^(diy_)?water\.json$/)) {
+    const j = await (await fetch('/raw/' + f)).json();
+    for (const el of j.elements) {
+      if (el.type !== 'way' || !el.geometry || seenW.has(el.id)) continue;
+      seenW.add(el.id);
+      const out = [el.tags.waterway === 'river' ? 0 : 1, nameId(el.tags.name)];
+      let lx = -1e9, ly = -1e9;
+      for (const g of el.geometry) {
+        const x = Math.round(X(g.lon)), y = Math.round(Y(g.lat));
+        if (Math.abs(x - lx) + Math.abs(y - ly) < 15) continue;
+        out.push(x, y); lx = x; ly = y;
+      }
+      if (out.length >= 6) water.push(out);
+    }
+  }
+  log('water', water.length); await tick();
+
+  // ---------- POIs / places ----------
+  const pois = [], places = [];
+  for (const f of pick(/^(diy_)?pois\.csv$/)) {
+    for (const line of (await (await fetch('/raw/' + f)).text()).split('\n')) {
+      const c = line.split('|'); if (c.length < 7 || !c[0]) continue;
+      const [lat, lon, a, s, tour, off, nm] = c;
+      let k = 8;
+      if (a === 'school') k = 0; else if (a === 'university' || a === 'college') k = 1; else if (a === 'hospital' || a === 'clinic') k = 2;
+      else if (a === 'marketplace') k = 3; else if (['mall', 'department_store', 'supermarket'].includes(s)) k = 4;
+      else if (off) k = 5; else if (tour) k = 6; else if (a === 'place_of_worship') k = 7;
+      if (k >= 7 && !nm) continue;
+      pois.push([Math.round(X(+lon)), Math.round(Y(+lat)), k, nameId(nm)]);
+    }
+  }
+  const RANK = { city: 0, town: 1, suburb: 1, village: 2, quarter: 2, neighbourhood: 3 };
+  const seenPl = new Set();
+  for (const f of pick(/^(diy_)?places\.csv$/)) {
+    for (const line of (await (await fetch('/raw/' + f)).text()).split('\n')) {
+      const c = line.split('|'); if (c.length < 4 || !c[3]) continue;
+      const rk = RANK[c[2]]; if (rk === undefined) continue;
+      const x = Math.round(X(+c[1])), y = Math.round(Y(+c[0])), key = c[3] + '@' + Math.round(x / 200) + ',' + Math.round(y / 200);
+      if (seenPl.has(key)) continue; seenPl.add(key);
+      places.push([x, y, rk, nameId(c[3])]);
+    }
+  }
+  log('pois', pois.length, 'places', places.length); await tick();
+
+  // ---------- buildings ----------
+  const KIND = { house: 0, residential: 0, detached: 0, apartments: 0, terrace: 0, semidetached_house: 0, dormitory: 0, hut: 0,
+    commercial: 1, retail: 1, shop: 1, kiosk: 1, hotel: 1, supermarket: 1,
+    office: 2, industrial: 2, warehouse: 2, government: 2, factory: 2,
+    school: 3, university: 3, college: 3, hospital: 3, public: 3, civic: 3, kindergarten: 3,
+    mosque: 4, church: 4, temple: 4, religious: 4 };
+  const seenB = new Set();
+  let bn = 0, cap = 2.6e6;
+  let BX = new Uint16Array(cap), BY = new Uint16Array(cap), BK = new Uint8Array(cap);
+  for (const f of pick(/^(diy_)?buildings_.*\.csv$/)) {
+    const text = await (await fetch('/raw/' + f)).text();
+    for (const line of text.split('\n')) {
+      // id|lat|lon|building|amenity|shop|levels
+      const c = line.split('|'); if (c.length < 4 || !c[1]) continue;
+      const id = +c[0]; if (seenB.has(id)) continue; seenB.add(id);
+      let k = KIND[c[3]];
+      if (k === undefined) k = c[4] === 'place_of_worship' ? 4 : ['school', 'hospital', 'university', 'college', 'clinic'].includes(c[4]) ? 3 : (c[5] || c[4]) ? 1 : 0;
+      const lv = Math.max(1, Math.min(9, parseInt(c[6], 10) || 1));
+      if (bn === cap) { cap *= 1.5; const a = new Uint16Array(cap); a.set(BX); BX = a; const b = new Uint16Array(cap); b.set(BY); BY = b; const k2 = new Uint8Array(cap); k2.set(BK); BK = k2; }
+      BX[bn] = qx(+c[2]); BY[bn] = qy(+c[1]); BK[bn] = k * 10 + lv; bn++;
+    }
+    log(f, '→ buildings', bn); await tick();
+  }
+
+  // ---------- write ----------
+  const sections = [];
+  const parts = [];
+  let off = 0;
+  const add = (name, arr) => {
+    const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+    sections.push({ name, type: arr.constructor.name, offset: off, length: arr.length });
+    parts.push(bytes); off += bytes.length;
+    const pad = (4 - (off % 4)) % 4; if (pad) { parts.push(new Uint8Array(pad)); off += pad; }
+  };
+  add('nodeX', Uint16Array.from(PX)); add('nodeY', Uint16Array.from(PY));
+  add('wayMeta', Uint32Array.from(wayMeta)); add('wayCnt', Uint16Array.from(wayCnt)); add('wayRefs', refBuf.slice(0, rp));
+  add('bldX', BX.slice(0, bn)); add('bldY', BY.slice(0, bn)); add('bldK', BK.slice(0, bn));
+  const meta = {
+    format: 2, id: R.id, name: R.name, bbox: [R.S, R.W, R.N, R.E], kx, ky, Q: R.Q, popTarget: R.popTarget,
+    w: Math.round(X(R.E)), h: Math.round(Y(R.S)), names, rail, stations, water, pois, places, sections,
+    built: new Date().toISOString(),
+  };
+  const blob = new Blob(parts);
+  await fetch(`/data/${R.id}.bin`, { method: 'PUT', body: blob });
+  await fetch(`/data/${R.id}.json`, { method: 'PUT', body: JSON.stringify(meta) });
+  log(`DONE in ${((performance.now() - t0) / 1000).toFixed(1)}s — bin ${(blob.size / 1e6).toFixed(1)} MB, meta ${(JSON.stringify(meta).length / 1e6).toFixed(1)} MB`);
+  window.BUILD_DONE = { ways: wayMeta.length, nodes: PX.length, buildings: bn, stations: stations.length, bin: blob.size };
+}
+document.getElementById('go').onclick = () => build().catch((e) => { log('ERROR', e.stack); window.BUILD_DONE = { error: String(e) }; });
+</script>
+</body>
+</html>

@@ -7,6 +7,8 @@
   const rp = RT.fmtRp, num = RT.fmtNum, esc = RT.esc;
 
   UI.init = function () {
+    const sub = document.querySelector('.brand small');
+    if (sub) sub.textContent = W.name;
     document.body.addEventListener('click', (e) => {
       const el = e.target.closest('[data-act]');
       if (!el) return;
@@ -367,8 +369,8 @@
   }
   function panelHelp() {
     return `<h2>❓ Cara main</h2><ul class="help">
-      <li>Peta = jalan, rel, sungai & bangunan asli Yogyakarta dari OpenStreetMap.</li>
-      <li><b>🚆 Layanan KA</b>: klik stasiun berurutan di rel eksisting (Yogyakarta, Lempuyangan, Maguwo…).</li>
+      <li>Peta = jalan, rel, sungai & 1,8 juta bangunan asli seluruh DI Yogyakarta (plus Klaten–Solo) dari OpenStreetMap. Zoom out untuk melihat semuanya.</li>
+      <li><b>🚆 Layanan KA</b>: klik stasiun berurutan di rel eksisting (Yogyakarta, Wates, Bandara YIA, Klaten, Solo Balapan…).</li>
       <li><b>🚌 Trayek Bus</b>: klik jalan untuk naruh halte. Rute ikut jalan riil & satu arah.</li>
       <li><b>🛤 Bangun Rel</b>: gambar jalur baru. Di atas tanah murah tapi menggusur; layang & bawah tanah lebih mahal.</li>
       <li><b>🏢 Stasiun</b>: taruh di rel. <b>♻ Reaktivasi</b>: hidupkan jalur mati (mis. eks jalur Magelang & Bantul).</li>
