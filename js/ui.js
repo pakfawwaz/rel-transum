@@ -84,12 +84,14 @@
       case 'line-name': if (L) { L.name = v.trim() || L.name; UI.refreshPanel(); } break;
       case 'line-color': if (L) { L.color = v; } break;
       case 'line-delete':
-        if (L && confirm(`Hapus ${L.name}? Armada dijual 45% harga.`)) {
+        if (L) UI.ask(`Hapus <b>${esc(L.name)}</b>? Armada dijual 45% harga (${rp(S.VEH[L.veh].price * L.count * 0.45)}).`, 'Hapus trayek', () => {
           const r = S.removeLine(L);
           UI.toast(`${L.name} dihapus, armada terjual ${rp(r)}`);
           UI.open('network'); RT.save();
-        }
+        }, () => UI.open('line', L.id));
         break;
+      case 'ask-yes': { const a = UI.pending; UI.pending = null; if (a) a.yes(); break; }
+      case 'ask-no': { const a = UI.pending; UI.pending = null; if (a) a.no(); break; }
       case 'stop-name': {
         const s = G.stops[UI.view.id];
         if (s && v.trim()) s.name = v.trim();
@@ -102,7 +104,11 @@
         UI.refreshPanel(); break;
       }
       case 'new-game':
-        if (confirm('Mulai permainan baru? Simpanan sekarang akan dihapus.')) { try { localStorage.removeItem(RT.SAVE_KEY); } catch (e) { /* ignore */ } location.reload(); }
+        UI.ask('Mulai permainan baru? Semua trayek, rel yang dibangun, dan simpanan sekarang akan <b>dihapus</b>.', 'Mulai baru', () => {
+          RT.resetting = true; // keep the unload autosave from writing the old game back
+          try { localStorage.removeItem(RT.SAVE_KEY); } catch (e) { /* storage unavailable */ }
+          location.reload();
+        }, () => UI.open('network'));
         break;
       case 'help': UI.open('help'); break;
     }
@@ -134,6 +140,12 @@
     RT.save();
   }
 
+  // in-panel confirmation (browser confirm() can be blocked inside embedded views)
+  UI.ask = function (html, yesLabel, yes, no) {
+    UI.pending = { html, yesLabel, yes, no: no || (() => UI.open('network')) };
+    UI.view = { type: 'ask' };
+    UI.refreshPanel();
+  };
   UI.open = function (type, id) { UI.view = { type, id }; if (type === 'line') RT.R.selected = id; else RT.R.selected = null; UI.refreshPanel(); };
   UI.refresh = function () { UI.refreshTop(); UI.refreshPanel(); };
 
@@ -172,6 +184,7 @@
     else if (UI.view.type === 'stop') h = panelStop(G.stops[UI.view.id]);
     else if (UI.view.type === 'finance') h = panelFinance();
     else if (UI.view.type === 'help') h = panelHelp();
+    else if (UI.view.type === 'ask' && UI.pending) h = `<h2>Yakin?</h2><p>${UI.pending.html}</p><div class="btns"><button class="danger" data-act="ask-yes">${esc(UI.pending.yesLabel)}</button><button data-act="ask-no">Batal</button></div>`;
     else h = panelNetwork();
     const p = $('#panel');
     const ae = document.activeElement;

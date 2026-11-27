@@ -178,6 +178,9 @@
   // ---------- live layer ----------
   R.selected = null; // line id highlighted
   R.draw = function (animMin) {
+    // follow layout changes that don't fire window.resize; skip frames while the canvas has no size
+    if (cv.clientWidth !== vw || cv.clientHeight !== vh) R.resize();
+    if (!vw || !vh || !base.width || !base.height) return;
     const key = `${R.cam.x}|${R.cam.y}|${R.cam.z}|${vw}|${vh}|${R.overlay}`;
     if (R.baseDirty || key !== baseKey) { drawBase(); baseKey = key; R.baseDirty = false; }
     ctx.setTransform(1, 0, 0, 1, 0, 0);

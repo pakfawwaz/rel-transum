@@ -113,9 +113,9 @@
       }
     }
     if (now - panelT > 1000) { panelT = now; if (T.mode === 'select') UI.refreshPanel(); }
+    requestAnimationFrame(frame); // schedule first so one bad frame can't stop the game
     R.draw(anim);
-    requestAnimationFrame(frame);
   }
-  window.addEventListener('beforeunload', () => RT.G && RT.save());
+  window.addEventListener('beforeunload', () => { if (RT.G && !RT.resetting) RT.save(); });
   boot();
 })();
