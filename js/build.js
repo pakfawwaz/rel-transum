@@ -15,6 +15,7 @@
     tunnel: { cost: 520e9, hl: 22, hw: 9 }, // only entrances touch the surface
   };
   B.REACT_PER_KM = 38e9;
+  B.WESEL = 3e9; // automatic switch joining a new/reactivated line to existing track
   B.SNAP_M = 30;
 
   function gusurMult() { return RT.G.approval < 25 ? 1.6 : RT.G.approval < 40 ? 1.25 : 1; }
@@ -42,17 +43,25 @@
     const water = W.waterCrossings(line);
     const roads = mode === 'grade' ? W.roadCrossings(line) : 0;
     const turn = maxTurn(line);
+    // free ends that will merge into nearby track automatically
+    const links = [];
+    if (pts.length >= 2) for (const [i, j] of [[0, 1], [pts.length - 1, pts.length - 2]]) {
+      if (pts[i][2]) continue;
+      const l = W.linkFrom(pts[i][0], pts[i][1], pts[i][0] - pts[j][0], pts[i][1] - pts[j][1], (e) => W.railUsable(e));
+      if (l) links.push(l);
+    }
     const cost = {
       track: (len / 1000) * M.perKm,
       bridge: water.n * M.bridge,
       crossing: roads * M.crossing,
       gusur: g.cost * gusurMult(),
+      links: links.length * B.WESEL,
     };
-    cost.total = cost.track + cost.bridge + cost.crossing + cost.gusur;
+    cost.total = cost.track + cost.bridge + cost.crossing + cost.gusur + cost.links;
     const errors = [];
     if (len < 50) errors.push('Rel terlalu pendek');
     if (turn > 70) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°) — tambah titik belok`);
-    return { kind: 'rail', mode, pts, line, len, gusur, g, water, roads, turn, cost, errors };
+    return { kind: 'rail', mode, pts, line, len, gusur, g, water, roads, turn, cost, errors, links };
   };
 
   B.commitRail = function (plan, free) {
@@ -67,9 +76,10 @@
       return W.addRailNode(p[0], p[1]);
     });
     for (let i = 1; i < nodes.length; i++) if (nodes[i] !== nodes[i - 1]) W.addRailEdge(nodes[i - 1], nodes[i], 0, plan.mode, true);
+    plan.made = W.applyLinks(W.findLinks([nodes[0], nodes[nodes.length - 1]]), plan.mode);
     W.demolish(plan.gusur);
     if (!free) {
-      S.spend(plan.cost.track + plan.cost.bridge + plan.cost.crossing, 'build');
+      S.spend(plan.cost.track + plan.cost.bridge + plan.cost.crossing + plan.cost.links, 'build');
       S.spend(plan.cost.gusur, 'gusur');
       G.approval = Math.max(0, G.approval - plan.g.anger);
       G.actions.push({ t: 'rail', pts: plan.pts, mode: plan.mode });
@@ -129,18 +139,29 @@
     let bridges = 0;
     for (const s of segs) bridges += W.waterCrossings(s).n;
     const perKm = st === 1 ? B.REACT_PER_KM * 0.4 : B.REACT_PER_KM;
-    const cost = { track: (len / 1000) * perKm, bridge: bridges * 9e9, gusur: g.cost * gusurMult() };
-    cost.total = cost.track + cost.bridge + cost.gusur;
-    const name = W.re[edgeId].name >= 0 ? W.names[W.re[edgeId].name] : '';
-    return { kind: 'react', edgeId, chain, segs, len, gusur, g, bridges, cost, errors: [], st, name };
+    const nodes = plan_nodes(chain);
+    const links = W.findLinks(nodes, chain);
+    const cost = { track: (len / 1000) * perKm, bridge: bridges * 9e9, gusur: g.cost * gusurMult(), links: links.length * B.WESEL };
+    cost.total = cost.track + cost.bridge + cost.gusur + cost.links;
+    const named = chain.find((id) => W.re[id].name >= 0);
+    const name = named !== undefined ? W.names[W.re[named].name] : '';
+    // does it reach working track at all (directly or through a new wesel)?
+    const connected = links.length > 0 || nodes.some((n) => W.rn[n].e.some((k) => W.railUsable(W.re[k])));
+    return { kind: 'react', edgeId, chain, segs, len, gusur, g, bridges, cost, errors: [], st, name, links, connected };
   };
+  function plan_nodes(chain) {
+    const s = new Set();
+    for (const id of chain) { s.add(W.re[id].a); s.add(W.re[id].b); }
+    return [...s];
+  }
   B.commitReactivate = function (plan, free) {
     const G = RT.G;
     if (!free && plan.cost.total > G.money) return 'Dana tidak cukup';
     for (const id of plan.chain) { W.re[id].st = 0; W.re[id].built = true; }
+    plan.made = W.applyLinks(W.findLinks(plan_nodes(plan.chain)), 'grade');
     W.demolish(plan.gusur);
     if (!free) {
-      S.spend(plan.cost.track + plan.cost.bridge, 'build');
+      S.spend(plan.cost.track + plan.cost.bridge + plan.cost.links, 'build');
       S.spend(plan.cost.gusur, 'gusur');
       G.approval = Math.max(0, G.approval - plan.g.anger);
       const e = W.re[plan.edgeId];

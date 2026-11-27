@@ -46,7 +46,7 @@
       case 'track-build': {
         const err = B.commitRail(T.plan);
         if (err) return UI.toast(err, 'bad');
-        UI.toast(`Rel ${RT.fmtKm(T.plan.len)} dibangun${T.plan.g.n ? ` — ${num(T.plan.g.n)} bangunan digusur` : ''}`, 'good');
+        UI.toast(`Rel ${RT.fmtKm(T.plan.len)} dibangun${T.plan.made ? `, ${T.plan.made} wesel tersambung` : ''}${T.plan.g.n ? ` — ${num(T.plan.g.n)} bangunan digusur` : ''}`, 'good');
         RT.R.baseDirty = true; RT.save();
         T.setMode('track', { trackMode: T.draft.mode });
         break;
@@ -65,7 +65,7 @@
       case 'react-build': {
         const err = B.commitReactivate(T.plan);
         if (err) return UI.toast(err, 'bad');
-        UI.toast(`Jalur ${RT.fmtKm(T.plan.len)} direaktivasi`, 'good');
+        UI.toast(`Jalur ${RT.fmtKm(T.plan.len)} direaktivasi${T.plan.made ? `, ${T.plan.made} wesel tersambung ke rel aktif` : ''}`, 'good');
         RT.R.baseDirty = true; RT.save();
         T.setMode('react');
         break;
@@ -286,6 +286,7 @@
     if (c.station) h += row('Bangunan stasiun', rp(c.station));
     if (c.bridge) h += row('Jembatan sungai', rp(c.bridge));
     if (c.crossing) h += row('Perlintasan/flyover', rp(c.crossing));
+    if (c.links) h += row('Wesel sambungan', rp(c.links));
     if (c.gusur) h += row('Ganti rugi gusur' + (B.gusurMult() > 1 ? ` (×${B.gusurMult()})` : ''), rp(c.gusur), 'warn');
     h += row('Total', rp(c.total), c.total > RT.G.money ? 'bad' : '');
     return h;
@@ -303,7 +304,8 @@
       h += gusurHtml(p.g) + costRows(p.cost);
       for (const e of p.errors) h += `<p class="bad">${esc(e)}</p>`;
       const ends = d.pts[0][2] || d.pts[d.pts.length - 1][2];
-      if (!ends) h += `<p class="warn">Rel ini belum tersambung ke jaringan.</p>`;
+      if (p.links.length) h += `<p class="good">🔀 ${p.links.length} wesel otomatis ke rel terdekat</p>`;
+      else if (!ends) h += `<p class="warn">Rel ini belum tersambung ke jaringan — akhiri dekat rel aktif supaya otomatis disambung.</p>`;
       h += `<div class="btns">${T.locked ? `<button class="primary" data-act="track-build" ${p.errors.length ? 'disabled' : ''}>Bangun ${rp(p.cost.total)}</button><button data-act="track-continue">Lanjut gambar</button>` : `<button class="primary" onclick="RT.T.finishTrack()">Selesai gambar</button>`}<button class="ghost" data-act="tool" data-v="track">Ulang</button></div>`;
     }
     return h;
@@ -327,6 +329,9 @@
     h += row('Status', p.st === 1 ? 'Dalam konstruksi' : 'Jalur mati');
     h += row('Panjang', RT.fmtKm(p.len));
     if (p.bridges) h += row('Jembatan diperbaiki', p.bridges);
+    h += p.links.length ? `<p class="good">🔀 ${p.links.length} wesel otomatis ke rel aktif</p>`
+      : p.connected ? row('Sambungan', 'sudah menyambung', 'good')
+      : `<p class="warn">Bagian ini belum menyambung ke rel aktif. Reaktivasi lanjutannya, atau bangun rel penghubung.</p>`;
     h += gusurHtml(p.g) + costRows(p.cost);
     if (T.locked) h += `<div class="btns"><button class="primary" data-act="react-build">Reaktivasi ${rp(p.cost.total)}</button><button class="ghost" data-act="plan-cancel">Batal</button></div>`;
     else h += `<p class="hint">Klik untuk memilih jalur ini.</p>`;

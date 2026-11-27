@@ -225,6 +225,13 @@
     const G = RT.G;
     c.lineCap = 'round'; c.lineJoin = 'round';
     const h = T.hover;
+    const drawLinks = (links) => {
+      for (const l of links || []) {
+        c.strokeStyle = '#f2b134'; c.lineWidth = Math.max(px(4), 6);
+        RT.R.strokePts(c, [[l.fx, l.fy], [l.x, l.y]]);
+        c.beginPath(); c.arc(l.x, l.y, px(6), 0, 7); c.fillStyle = '#f2b134'; c.fill(); c.strokeStyle = '#222'; c.lineWidth = px(1.5); c.stroke();
+      }
+    };
     const gusurMarks = (list) => {
       if (!list || !list.length) return;
       c.fillStyle = 'rgba(220,30,30,.85)';
@@ -244,7 +251,7 @@
       const d = T.draft, M = B.MODES[d.mode];
       const pts = d.pts.map((p) => [p[0], p[1]]);
       if (!T.locked && h && h.pt && pts.length) pts.push([h.pt[0], h.pt[1]]);
-      if (T.plan) gusurMarks(T.plan.gusur);
+      if (T.plan) { gusurMarks(T.plan.gusur); drawLinks(T.plan.links); }
       if (pts.length >= 2) {
         if (M.gusurR > 0) { c.strokeStyle = 'rgba(220,40,40,.15)'; c.lineWidth = M.gusurR * 2; RT.R.strokePts(c, pts); }
         c.strokeStyle = M.color; c.lineWidth = Math.max(px(4), 6);
@@ -266,6 +273,7 @@
       } else {
         c.strokeStyle = 'rgba(42,157,143,.9)'; c.lineWidth = Math.max(px(5), 8);
         for (const s of p.segs) RT.R.strokePts(c, s);
+        drawLinks(p.links);
       }
     }
     void G;

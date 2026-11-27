@@ -285,7 +285,7 @@
     let best = null;
     for (let i = 0; i < W.re.length; i++) {
       const e = W.re[i];
-      if (e.dead || (filter && !filter(e))) continue;
+      if (e.dead || (filter && !filter(e, i))) continue;
       const A = W.rn[e.a], B = W.rn[e.b];
       if (Math.min(A.x, B.x) - maxD > x || Math.max(A.x, B.x) + maxD < x || Math.min(A.y, B.y) - maxD > y || Math.max(A.y, B.y) + maxD < y) continue;
       const s = RT.segDist(x, y, A.x, A.y, B.x, B.y);
@@ -309,27 +309,66 @@
   W.otherEnd = (e, n) => (e.a === n ? e.b : e.a);
 
   // Dijkstra on usable rail edges; returns node path + edge list
-  W.routeRail = function (a, b) {
-    const n = W.rn.length;
-    const dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1);
-    const h = new RT.Heap(256);
-    dist[a] = 0; h.push(0, a);
-    while (h.n) {
-      const u = h.pop();
-      if (h.lastKey > dist[u]) continue;
-      if (u === b) break;
-      for (const id of W.rn[u].e) {
-        const e = W.re[id];
-        if (!W.railUsable(e)) continue;
-        const v = W.otherEnd(e, u), nd = dist[u] + e.len;
-        if (nd < dist[v]) { dist[v] = nd; prev[v] = id; h.push(nd, v); }
+  // Trains can't take a hairpin: search over directed edges and refuse turns sharper than MAX_TURN
+  // between consecutive edges (they may still reverse at the stops at either end of a leg).
+  W.MAX_TURN = 80;
+  W.STATION_YARD = 350; // inside a station's throat trains may switch tracks / reverse freely
+  let yardKey = '', yard = null;
+  function inYard(v) {
+    const stops = RT.G ? RT.G.stops : [];
+    const key = W.rn.length + '|' + stops.length;
+    if (key !== yardKey) {
+      yardKey = key;
+      yard = new Uint8Array(W.rn.length);
+      const rs = stops.filter((s) => s.type === 'rail');
+      for (let i = 0; i < W.rn.length; i++) {
+        const n = W.rn[i];
+        for (const s of rs) if (Math.abs(s.x - n.x) < W.STATION_YARD && Math.hypot(s.x - n.x, s.y - n.y) < W.STATION_YARD) { yard[i] = 1; break; }
       }
     }
-    if (dist[b] === Infinity) return null;
+    return yard[v] === 1;
+  }
+  W.routeRail = function (a, b) {
+    if (a === b) return { nodes: [a], edges: [], len: 0, pts: [[W.rn[a].x, W.rn[a].y]] };
+    const m = W.re.length * 2; // state s = edge*2 + dir; dir 0 = travelling a->b
+    const dist = new Float64Array(m).fill(Infinity), prev = new Int32Array(m).fill(-1);
+    const h = new RT.Heap(512);
+    const cosMax = Math.cos((W.MAX_TURN * Math.PI) / 180);
+    const head = (s) => { const e = W.re[s >> 1]; return (s & 1) ? e.a : e.b; };
+    const tail = (s) => { const e = W.re[s >> 1]; return (s & 1) ? e.b : e.a; };
+    for (const id of W.rn[a].e) {
+      const e = W.re[id];
+      if (!W.railUsable(e)) continue;
+      const s = id * 2 + (e.a === a ? 0 : 1);
+      dist[s] = e.len; h.push(e.len, s);
+    }
+    let goal = -1;
+    while (h.n) {
+      const s = h.pop();
+      if (h.lastKey > dist[s]) continue;
+      const v = head(s);
+      if (v === b) { goal = s; break; }
+      const U = W.rn[tail(s)], V = W.rn[v];
+      const free = inYard(v);
+      const ix = V.x - U.x, iy = V.y - U.y, il = Math.hypot(ix, iy) || 1;
+      for (const id of V.e) {
+        if (id === s >> 1) continue;
+        const e = W.re[id];
+        if (!W.railUsable(e)) continue;
+        const dir = e.a === v ? 0 : 1, w = W.rn[dir ? e.a : e.b];
+        const ox = w.x - V.x, oy = w.y - V.y, ol = Math.hypot(ox, oy) || 1;
+        const sharp = il > 0.5 && ol > 0.5 && (ix * ox + iy * oy) / (il * ol) < cosMax;
+        if (sharp && !free) continue; // too sharp for open line
+        const t = id * 2 + dir, nd = dist[s] + e.len + (sharp ? 400 : 0); // yard shunt: allowed but avoided
+        if (nd < dist[t]) { dist[t] = nd; prev[t] = s; h.push(nd, t); }
+      }
+    }
+    if (goal < 0) return null;
     const edges = [], nodes = [b];
-    for (let v = b; v !== a;) { const id = prev[v]; edges.push(id); v = W.otherEnd(W.re[id], v); nodes.push(v); }
+    for (let s = goal; s >= 0; s = prev[s]) { edges.push(s >> 1); nodes.push(tail(s)); }
     nodes.reverse(); edges.reverse();
-    return { nodes, edges, len: dist[b], pts: nodes.map((i) => [W.rn[i].x, W.rn[i].y]) };
+    const len = edges.reduce((acc, id) => acc + W.re[id].len, 0); // real length, without shunt penalties
+    return { nodes, edges, len, pts: nodes.map((i) => [W.rn[i].x, W.rn[i].y]) };
   };
 
   // contiguous chain of edges with the same status as `id`, stopping at junctions
@@ -355,6 +394,53 @@
       }
     }
     return [...out];
+  };
+
+  // Wesel otomatis: for each dangling end among `nodes`, find where to join usable track ahead of it.
+  // Looks a little ahead along the end's own direction so the join is a gentle merge, not a right angle.
+  // Returns [{n, x, y, snap, len}] without changing the graph.
+  // `chain`: edge ids that count as live even if still marked dead/mati (the part being reactivated)
+  W.findLinks = function (nodes, chain, maxD = 70) {
+    const out = [];
+    const ch = new Set(chain || []);
+    const isLive = (k) => !W.re[k].dead && (W.re[k].st !== 2 || ch.has(k));
+    for (const n of new Set(nodes)) {
+      const live = W.rn[n].e.filter(isLive);
+      if (live.length !== 1) continue; // not a dangling end
+      const e0 = W.re[live[0]], o = W.rn[W.otherEnd(e0, n)], N = W.rn[n];
+      const best = W.linkFrom(N.x, N.y, N.x - o.x, N.y - o.y, (e, i) => W.railUsable(e) && e.a !== n && e.b !== n && !ch.has(i), maxD);
+      if (best) out.push(Object.assign(best, { n }));
+    }
+    return out;
+  };
+  // nearest usable track in front of an end at (x,y) heading (dx,dy)
+  W.linkFrom = function (x, y, dx, dy, ok, maxD = 70) {
+    const L = Math.hypot(dx, dy) || 1;
+    dx /= L; dy /= L;
+    // try join points progressively further ahead; prefer the shortest one that is a gentle merge
+    const cands = [];
+    for (const ahead of [60, 45, 32, 20, 10, 0]) {
+      const s = W.snapRail(x + dx * ahead, y + dy * ahead, maxD, ok);
+      if (!s) continue;
+      const len = Math.hypot(s.x - x, s.y - y);
+      if (len > maxD + 10) continue;
+      const dot = len > 2 ? ((s.x - x) * dx + (s.y - y) * dy) / len : 1;
+      if (dot < 0.2) continue; // would double back
+      cands.push({ x: s.x, y: s.y, fx: x, fy: y, len, dot });
+    }
+    if (!cands.length) return null;
+    const gentle = cands.filter((c) => c.dot >= 0.85).sort((a, b) => a.len - b.len);
+    return gentle[0] || cands.sort((a, b) => b.dot - a.dot)[0];
+  };
+  W.applyLinks = function (links, mode) {
+    let made = 0;
+    for (const l of links) {
+      const s = W.snapRail(l.x, l.y, 2, (e) => W.railUsable(e) && e.a !== l.n && e.b !== l.n);
+      if (!s) continue;
+      const m = W.railNodeAt(s);
+      if (m !== l.n) { W.addRailEdge(l.n, m, 0, mode || 'grade', true); made++; }
+    }
+    return made;
   };
 
   W.waterCrossings = function (pts) {
