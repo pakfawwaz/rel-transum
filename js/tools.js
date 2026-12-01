@@ -327,7 +327,7 @@
       const hovering = !T.locked && h && h.pt && pts.length;
       const waitingCtrl = d.draw === 'curve' && !d.ctrl;
       if (hovering && !waitingCtrl) for (const q of T.segmentTo(h.pt)) pts.push(q);
-      if (T.plan) { gusurMarks(T.plan.gusur); drawLinks(T.plan.links); }
+      if (T.plan) { gusurMarks(T.plan.gusur); drawLinks(T.plan.links); drawLinks(T.plan.cross); }
       if (pts.length >= 2) {
         if (M.gusurR > 0) { c.strokeStyle = 'rgba(220,40,40,.15)'; c.lineWidth = M.gusurR * 2; RT.R.strokePts(c, pts); }
         c.strokeStyle = M.color; c.lineWidth = Math.max(px(4), 6);
@@ -361,7 +361,7 @@
       } else {
         c.strokeStyle = 'rgba(42,157,143,.9)'; c.lineWidth = Math.max(px(5), 8);
         for (const s of p.segs) RT.R.strokePts(c, s);
-        drawLinks(p.links);
+        drawLinks(p.links); drawLinks(p.cross);
       }
     }
     void G;

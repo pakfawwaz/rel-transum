@@ -57,7 +57,7 @@
       case 'track-build': {
         const err = B.commitRail(T.plan);
         if (err) return UI.toast(err, 'bad');
-        UI.toast(`Rel ${RT.fmtKm(T.plan.len)} dibangun${T.plan.made ? `, ${T.plan.made} wesel tersambung` : ''}${T.plan.g.n ? ` — ${num(T.plan.g.n)} bangunan digusur` : ''}`, 'good');
+        UI.toast(`Rel ${RT.fmtKm(T.plan.len)} dibangun${T.plan.made + T.plan.crossMade ? `, ${T.plan.made + T.plan.crossMade} wesel tersambung` : ''}${T.plan.g.n ? ` — ${num(T.plan.g.n)} bangunan digusur` : ''}`, 'good');
         RT.R.baseDirty = true; RT.save();
         T.setMode('track');
         break;
@@ -76,7 +76,7 @@
       case 'react-build': {
         const err = B.commitReactivate(T.plan);
         if (err) return UI.toast(err, 'bad');
-        UI.toast(`Jalur ${RT.fmtKm(T.plan.len)} direaktivasi${T.plan.made ? `, ${T.plan.made} wesel tersambung ke rel aktif` : ''}`, 'good');
+        UI.toast(`Jalur ${RT.fmtKm(T.plan.len)} direaktivasi${T.plan.made + T.plan.crossMade ? `, ${T.plan.made + T.plan.crossMade} wesel tersambung ke rel aktif` : ''}`, 'good');
         RT.R.baseDirty = true; RT.save();
         T.setMode('react');
         break;
@@ -341,6 +341,7 @@
       h += gusurHtml(p.g) + costRows(p.cost);
       for (const e of p.errors) h += `<p class="bad">${esc(e)}</p>`;
       const ends = d.pts[0][2] || d.pts[d.pts.length - 1][2];
+      if (p.cross.length) h += `<p class="good">🔀 Sambung ke jalur ganda: ${p.cross.length} wesel silang ke rel sebelahnya</p>`;
       if (p.links.length) h += `<p class="good">🔀 ${p.links.length} wesel otomatis ke rel terdekat</p>`;
       else if (!ends) h += `<p class="warn">Rel ini belum tersambung ke jaringan — akhiri dekat rel aktif supaya otomatis disambung.</p>`;
       h += `<div class="btns">${T.locked ? `<button class="primary" data-act="track-build" ${p.errors.length ? 'disabled' : ''}>Bangun ${rp(p.cost.total)}</button><button data-act="track-continue">Lanjut gambar</button>` : `<button class="primary" onclick="RT.T.finishTrack()">Selesai gambar</button>`}<button class="ghost" data-act="tool" data-v="track">Ulang</button></div>`;
@@ -368,6 +369,7 @@
     h += row('Panjang', RT.fmtKm(p.len));
     h += tracksButtons('react-tracks', p.tracks, (t) => (t === 1 ? 'pakai rel lama' : '+ rel kedua baru'));
     if (p.bridges) h += row('Jembatan diperbaiki', p.bridges);
+    if (p.cross.length) h += `<p class="good">🔀 ${p.cross.length} wesel silang ke rel sebelah (jalur ganda)</p>`;
     h += p.links.length ? `<p class="good">🔀 ${p.links.length} wesel otomatis ke rel aktif</p>`
       : p.connected ? row('Sambungan', 'sudah menyambung', 'good')
       : `<p class="warn">Bagian ini belum menyambung ke rel aktif. Reaktivasi lanjutannya, atau bangun rel penghubung.</p>`;

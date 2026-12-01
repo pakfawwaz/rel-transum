@@ -62,19 +62,25 @@
       const l = W.linkFrom(pts[i][0], pts[i][1], pts[i][0] - pts[j][0], pts[i][1] - pts[j][1], (e) => W.railUsable(e));
       if (l) links.push(l);
     }
+    // where the line joins a double track (two parallel OSM ways), the other track(s) get crossovers too
+    const cross = [];
+    if (pts.length >= 2) for (const [i, j] of [[0, 1], [pts.length - 1, pts.length - 2]]) {
+      if (pts[i][2]) cross.push(...W.crossoverTargets(pts[i][0], pts[i][1], pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]));
+    }
+    for (const l of links) cross.push(...W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y));
     const cost = {
       track: (len / 1000) * M.perKm * TT.costF,
       bridge: water.n * M.bridge * (tracks === 2 ? 1.5 : 1),
       crossing: roads * M.crossing,
       gusur: g.cost * gusurMult(),
-      links: links.length * B.WESEL * tracks,
+      links: links.length * B.WESEL * tracks + cross.length * B.WESEL,
     };
     cost.total = cost.track + cost.bridge + cost.crossing + cost.gusur + cost.links;
     const errors = [];
     if (len < 50) errors.push('Rel terlalu pendek');
     if (turn > 70) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°) — pakai mode Lengkung/Bebas`);
     else if (minR < B.MIN_RADIUS) errors.push(`Radius tikungan ${Math.round(minR)} m — minimal ${B.MIN_RADIUS} m`);
-    return { kind: 'rail', mode, tracks, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links };
+    return { kind: 'rail', mode, tracks, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links, cross };
   };
 
   B.commitRail = function (plan, free) {
@@ -89,7 +95,8 @@
       return W.addRailNode(p[0], p[1]);
     });
     for (let i = 1; i < nodes.length; i++) if (nodes[i] !== nodes[i - 1]) W.re[W.addRailEdge(nodes[i - 1], nodes[i], 0, plan.mode, true)].tracks = plan.tracks;
-    plan.made = W.applyLinks(W.findLinks([nodes[0], nodes[nodes.length - 1]]), plan.mode, plan.tracks);
+    plan.made = W.applyLinks(W.findLinks([nodes[0], nodes[nodes.length - 1]]), plan.mode, plan.tracks).length;
+    plan.crossMade = W.buildCrossovers(plan.cross || [], plan.mode, plan.tracks);
     W.demolish(plan.gusur);
     if (!free) {
       S.spend(plan.cost.track + plan.cost.bridge + plan.cost.crossing + plan.cost.links, 'build');
@@ -159,13 +166,14 @@
     const perKm = (st === 1 ? B.REACT_PER_KM * 0.4 : B.REACT_PER_KM) + (tracks === 2 ? B.MODES.grade.perKm * 0.6 : 0);
     const nodes = plan_nodes(chain);
     const links = W.findLinks(nodes, chain);
-    const cost = { track: (len / 1000) * perKm, bridge: bridges * 9e9 * (tracks === 2 ? 2 : 1), gusur: g.cost * gusurMult(), links: links.length * B.WESEL * tracks };
+    const cross = links.flatMap((l) => W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y));
+    const cost = { track: (len / 1000) * perKm, bridge: bridges * 9e9 * (tracks === 2 ? 2 : 1), gusur: g.cost * gusurMult(), links: links.length * B.WESEL * tracks + cross.length * B.WESEL };
     cost.total = cost.track + cost.bridge + cost.gusur + cost.links;
     const named = chain.find((id) => W.re[id].name >= 0);
     const name = named !== undefined ? W.names[W.re[named].name] : '';
     // does it reach working track at all (directly or through a new wesel)?
     const connected = links.length > 0 || nodes.some((n) => W.rn[n].e.some((k) => W.railUsable(W.re[k])));
-    return { kind: 'react', edgeId, chain, segs, len, gusur, g, bridges, cost, errors: [], st, name, links, connected, tracks };
+    return { kind: 'react', edgeId, chain, segs, len, gusur, g, bridges, cost, errors: [], st, name, links, cross, connected, tracks };
   };
   function plan_nodes(chain) {
     const s = new Set();
@@ -175,8 +183,12 @@
   B.commitReactivate = function (plan, free) {
     const G = RT.G;
     if (!free && plan.cost.total > G.money) return 'Dana tidak cukup';
+    // work out joins while the chain is still dead, so no crossover can land on the chain itself
+    const links = W.findLinks(plan_nodes(plan.chain), plan.chain);
+    const cross = links.flatMap((l) => W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y));
     for (const id of plan.chain) { W.re[id].st = 0; W.re[id].built = true; W.re[id].tracks = plan.tracks; }
-    plan.made = W.applyLinks(W.findLinks(plan_nodes(plan.chain)), 'grade', plan.tracks);
+    plan.made = W.applyLinks(links, 'grade', plan.tracks).length;
+    plan.crossMade = W.buildCrossovers(cross, 'grade', plan.tracks);
     W.demolish(plan.gusur);
     if (!free) {
       S.spend(plan.cost.track + plan.cost.bridge + plan.cost.links, 'build');

@@ -525,13 +525,58 @@
     const gentle = cands.filter((c) => c.dot >= 0.85).sort((a, b) => a.len - b.len);
     return gentle[0] || cands.sort((a, b) => b.dot - a.dot)[0];
   };
+  // returns the junctions made: [{n: node on the existing track, dx, dy: direction the new line leaves it}]
   W.applyLinks = function (links, mode, tracks) {
-    let made = 0;
+    const made = [];
     for (const l of links) {
       const s = W.snapRail(l.x, l.y, 2, (e) => W.railUsable(e) && e.a !== l.n && e.b !== l.n);
       if (!s) continue;
       const m = W.railNodeAt(s);
-      if (m !== l.n) { W.re[W.addRailEdge(l.n, m, 0, mode || 'grade', true)].tracks = tracks; made++; }
+      if (m !== l.n) {
+        W.re[W.addRailEdge(l.n, m, 0, mode || 'grade', true)].tracks = tracks;
+        made.push({ n: m, dx: W.rn[l.n].x - W.rn[m].x, dy: W.rn[l.n].y - W.rn[m].y });
+      }
+    }
+    return made;
+  };
+
+  // Joining a double track that OSM draws as two parallel ways: the new line meets one of them at
+  // (x,y). Each neighbouring parallel track gets a crossover that merges into the junction from
+  // behind (opposite the direction the new line leaves in, (dx,dy)), like a real double junction.
+  // Returns [{fx,fy, x,y}] — crossover from the partner-track point (x,y) to the junction (fx,fy).
+  W.CROSS_BACK = 45;
+  W.crossoverTargets = function (x, y, dx, dy) {
+    const on = W.snapRail(x, y, 3, (e) => W.railUsable(e));
+    if (!on) return [];
+    const E = W.re[on.edge], A = W.rn[E.a], B = W.rn[E.b];
+    const ux = (B.x - A.x) / (E.len || 1), uy = (B.y - A.y) / (E.len || 1);
+    const sign = dx * ux + dy * uy >= 0 ? 1 : -1;
+    const out = [];
+    for (const t of W.tracksAt(on.x, on.y, ux, uy, 12)) {
+      if (Math.abs(t.off) < 2 || t.edge === on.edge || !W.railUsable(W.re[t.edge])) continue;
+      // partner point a little behind the junction, on that partner track
+      const tx = on.x - ux * sign * W.CROSS_BACK - uy * t.off, ty = on.y - uy * sign * W.CROSS_BACK + ux * t.off;
+      const s = W.snapRail(tx, ty, 4, (e) => W.railUsable(e) && Math.abs(((W.rn[e.b].x - W.rn[e.a].x) * ux + (W.rn[e.b].y - W.rn[e.a].y) * uy) / (e.len || 1)) > 0.9
+        && Math.abs((W.rn[e.a].x - on.x) * -uy + (W.rn[e.a].y - on.y) * ux - t.off) < 3);
+      if (s) out.push({ fx: on.x, fy: on.y, x: s.x, y: s.y });
+    }
+    return out;
+  };
+  // Lay crossovers computed by crossoverTargets (do that BEFORE adding the new line's edges, so the
+  // junction snap can't land on the new line itself). The junction end must already be a node.
+  W.buildCrossovers = function (targets, mode, tracks) {
+    let made = 0;
+    for (const t of targets) {
+      const sj = W.snapRail(t.fx, t.fy, 2, (e) => W.railUsable(e));
+      const sp = W.snapRail(t.x, t.y, 2, (e) => W.railUsable(e));
+      if (!sj || !sp) continue;
+      const n = W.railNodeAt(sj);
+      const s2 = W.snapRail(t.x, t.y, 2, (e) => W.railUsable(e) && e.a !== n && e.b !== n);
+      if (!s2) continue;
+      const m = W.railNodeAt(s2);
+      if (m === n || W.rn[m].e.some((k) => !W.re[k].dead && W.otherEnd(W.re[k], m) === n)) continue;
+      W.re[W.addRailEdge(m, n, 0, mode || 'grade', true)].tracks = tracks;
+      made++;
     }
     return made;
   };
