@@ -342,7 +342,7 @@
       for (const e of p.errors) h += `<p class="bad">${esc(e)}</p>`;
       const ends = d.pts[0][2] || d.pts[d.pts.length - 1][2];
       if (p.cross.length) h += `<p class="good">🔀 Sambung ke jalur ganda: ${p.cross.length} wesel silang ke rel sebelahnya</p>`;
-      if (p.links.length) h += `<p class="good">🔀 ${p.links.length} wesel otomatis ke rel terdekat</p>`;
+      if (p.joins.length) h += `<p class="good">🔀 ${p.joins.length} sambungan lengkung otomatis ke rel terdekat</p>`;
       else if (!ends) h += `<p class="warn">Rel ini belum tersambung ke jaringan — akhiri dekat rel aktif supaya otomatis disambung.</p>`;
       h += `<div class="btns">${T.locked ? `<button class="primary" data-act="track-build" ${p.errors.length ? 'disabled' : ''}>Bangun ${rp(p.cost.total)}</button><button data-act="track-continue">Lanjut gambar</button>` : `<button class="primary" onclick="RT.T.finishTrack()">Selesai gambar</button>`}<button class="ghost" data-act="tool" data-v="track">Ulang</button></div>`;
     }
@@ -370,7 +370,9 @@
     h += tracksButtons('react-tracks', p.tracks, (t) => (t === 1 ? 'pakai rel lama' : '+ rel kedua baru'));
     if (p.bridges) h += row('Jembatan diperbaiki', p.bridges);
     if (p.cross.length) h += `<p class="good">🔀 ${p.cross.length} wesel silang ke rel sebelah (jalur ganda)</p>`;
-    h += p.links.length ? `<p class="good">🔀 ${p.links.length} wesel otomatis ke rel aktif</p>`
+    if (p.trimmed && p.trimmed.length) h += `<p class="hint">Ujung rel lama dipotong ${RT.fmtKm(p.trimmed.reduce((a, id) => a + W.re[id].len, 0))} supaya lengkungannya muat.</p>`;
+    const nJoin = (p.links || []).length + (p.joins || []).length;
+    h += nJoin ? `<p class="good">🔀 ${nJoin} sambungan lengkung otomatis ke rel aktif</p>`
       : p.connected ? row('Sambungan', 'sudah menyambung', 'good')
       : `<p class="warn">Bagian ini belum menyambung ke rel aktif. Reaktivasi lanjutannya, atau bangun rel penghubung.</p>`;
     h += gusurHtml(p.g) + costRows(p.cost);

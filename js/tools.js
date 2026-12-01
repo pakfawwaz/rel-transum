@@ -306,6 +306,15 @@
         c.beginPath(); c.arc(l.x, l.y, px(6), 0, 7); c.fillStyle = '#f2b134'; c.fill(); c.strokeStyle = '#222'; c.lineWidth = px(1.5); c.stroke();
       }
     };
+    const drawJoins = (lines) => {
+      for (const ln of lines || []) {
+        if (ln.length < 2) continue;
+        c.strokeStyle = '#f2b134'; c.lineWidth = Math.max(px(4), 6);
+        RT.R.strokePts(c, ln.map((p) => [p[0], p[1]]));
+        const e = ln[ln.length - 1];
+        c.beginPath(); c.arc(e[0], e[1], px(6), 0, 7); c.fillStyle = '#f2b134'; c.fill(); c.strokeStyle = '#222'; c.lineWidth = px(1.5); c.stroke();
+      }
+    };
     const gusurMarks = (list) => {
       if (!list || !list.length) return;
       c.fillStyle = 'rgba(220,30,30,.85)';
@@ -327,7 +336,7 @@
       const hovering = !T.locked && h && h.pt && pts.length;
       const waitingCtrl = d.draw === 'curve' && !d.ctrl;
       if (hovering && !waitingCtrl) for (const q of T.segmentTo(h.pt)) pts.push(q);
-      if (T.plan) { gusurMarks(T.plan.gusur); drawLinks(T.plan.links); drawLinks(T.plan.cross); }
+      if (T.plan) { gusurMarks(T.plan.gusur); drawJoins(T.plan.joins); drawLinks(T.plan.cross); }
       if (pts.length >= 2) {
         if (M.gusurR > 0) { c.strokeStyle = 'rgba(220,40,40,.15)'; c.lineWidth = M.gusurR * 2; RT.R.strokePts(c, pts); }
         c.strokeStyle = M.color; c.lineWidth = Math.max(px(4), 6);
@@ -361,7 +370,11 @@
       } else {
         c.strokeStyle = 'rgba(42,157,143,.9)'; c.lineWidth = Math.max(px(5), 8);
         for (const s of p.segs) RT.R.strokePts(c, s);
-        drawLinks(p.links); drawLinks(p.cross);
+        // old bed given up to make room for the curve
+        c.strokeStyle = 'rgba(120,120,120,.6)'; c.lineWidth = Math.max(px(3), 4); c.setLineDash([px(3), px(3)]);
+        for (const id of p.trimmed || []) { const e = W.re[id]; RT.R.strokePts(c, [[W.rn[e.a].x, W.rn[e.a].y], [W.rn[e.b].x, W.rn[e.b].y]]); }
+        c.setLineDash([]);
+        drawLinks(p.links); drawJoins((p.joins || []).map((j) => j.line)); drawLinks(p.cross);
       }
     }
     void G;

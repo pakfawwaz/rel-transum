@@ -46,8 +46,26 @@
   }
 
   // pts: [[x,y,snapped], ...] in metres; snapped=1 means the point sits on existing rail
-  B.planRail = function (pts, mode, tracks = 2) {
+  // autoJoin: loose ends near working track get a curved, tangential join (W.planJoin) baked into
+  // the line itself. Replays pass false: saved lines already contain their joins.
+  B.planRail = function (pts0, mode, tracks = 2, autoJoin = true) {
     const M = B.MODES[mode], TT = B.TRACKS[tracks];
+    let pts = pts0;
+    const joins = [];
+    if (autoJoin && pts.length >= 2) {
+      const usable = (e) => W.railUsable(e);
+      const tail = pts[pts.length - 1][2] ? null : W.planJoin(pts.slice().reverse(), usable);
+      if (tail) {
+        pts = pts.slice(0, pts.length - tail.k).concat(tail.pts.map((p, i) => (i === tail.pts.length - 1 ? [p[0], p[1], 1] : [p[0], p[1], 0, 1])));
+        joins.push([pts[pts.length - 1 - tail.pts.length], ...tail.pts]);
+      }
+      const head = pts[0][2] ? null : W.planJoin(pts, usable);
+      if (head) {
+        const curve = head.pts.slice().reverse(); // merge point first
+        pts = curve.map((p, i) => (i === 0 ? [p[0], p[1], 1] : [p[0], p[1], 0, 1])).concat(pts.slice(head.k));
+        joins.push([...curve, pts[curve.length]]);
+      }
+    }
     const line = pts.map((p) => [p[0], p[1]]);
     const len = RT.polyLen(line);
     const { turn, minR } = curveStats(pts);
@@ -55,13 +73,7 @@
     const g = W.gusurSummary(gusur);
     const water = W.waterCrossings(line);
     const roads = mode === 'grade' ? W.roadCrossings(line) : 0;
-    // free ends that will merge into nearby track automatically
-    const links = [];
-    if (pts.length >= 2) for (const [i, j] of [[0, 1], [pts.length - 1, pts.length - 2]]) {
-      if (pts[i][2]) continue;
-      const l = W.linkFrom(pts[i][0], pts[i][1], pts[i][0] - pts[j][0], pts[i][1] - pts[j][1], (e) => W.railUsable(e));
-      if (l) links.push(l);
-    }
+    const links = []; // straight wesel are only used for old saves (see commitRail); joins replace them
     // where the line joins a double track (two parallel OSM ways), the other track(s) get crossovers too
     const cross = [];
     if (pts.length >= 2) for (const [i, j] of [[0, 1], [pts.length - 1, pts.length - 2]]) {
@@ -73,20 +85,20 @@
       bridge: water.n * M.bridge * (tracks === 2 ? 1.5 : 1),
       crossing: roads * M.crossing,
       gusur: g.cost * gusurMult(),
-      links: links.length * B.WESEL * tracks + cross.length * B.WESEL,
+      links: joins.length * B.WESEL * tracks + cross.length * B.WESEL,
     };
     cost.total = cost.track + cost.bridge + cost.crossing + cost.gusur + cost.links;
     const errors = [];
     if (len < 50) errors.push('Rel terlalu pendek');
     if (turn > 70) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°) — pakai mode Lengkung/Bebas`);
     else if (minR < B.MIN_RADIUS) errors.push(`Radius tikungan ${Math.round(minR)} m — minimal ${B.MIN_RADIUS} m`);
-    return { kind: 'rail', mode, tracks, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links, cross };
+    return { kind: 'rail', mode, tracks, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links, cross, joins };
   };
 
   B.commitRail = function (plan, free) {
     const G = RT.G;
     if (!free && plan.cost.total > G.money) return 'Dana tidak cukup';
-    if (plan.errors.length) return plan.errors[0];
+    if (!free && plan.errors.length) return plan.errors[0]; // replays always rebuild what was built
     const nodes = plan.pts.map((p) => {
       if (p[2]) {
         const s = W.snapRail(p[0], p[1], 3);
@@ -145,16 +157,45 @@
     return null;
   };
 
-  B.planReactivate = function (edgeId, tracks = 1) {
-    const chain = W.railChain(edgeId);
+  // smooth: loose ends get a curved join (W.planJoin), trimming a little of the old bed if needed.
+  // Old saves replay with smooth=false (straight wesel, as they were built).
+  B.planReactivate = function (edgeId, tracks = 1, smooth = true) {
+    const all = W.railChain(edgeId);
     const st = W.re[edgeId].st;
-    let len = 0;
+    const inChain = new Set(all);
+    const usable = (e) => W.railUsable(e);
+    const joins = [], trimmed = new Set();
+    let links = [];
+    if (smooth) {
+      const live = (k) => !W.re[k].dead && (W.re[k].st !== 2 || inChain.has(k));
+      for (const n of plan_nodes(all)) {
+        if (W.rn[n].e.filter(live).length !== 1) continue; // only loose ends
+        // walk back along the chain from this end
+        const nodes = [n], edges = [];
+        let cur = n, prev = -1, dist = 0;
+        while (dist < 700) {
+          const nx = W.rn[cur].e.filter((k) => inChain.has(k) && k !== prev && !W.re[k].dead);
+          if (nx.length !== 1) break;
+          const k = nx[0], o = W.otherEnd(W.re[k], cur);
+          edges.push(k); nodes.push(o); dist += W.re[k].len;
+          prev = k; cur = o;
+          if (W.rn[cur].e.filter((q) => inChain.has(q)).length !== 2) break;
+        }
+        const j = W.planJoin(nodes.map((q) => [W.rn[q].x, W.rn[q].y]), usable);
+        if (!j) continue;
+        for (let i = 0; i < j.k; i++) trimmed.add(edges[i]);
+        joins.push({ from: nodes[j.k], pts: j.pts, line: [[W.rn[nodes[j.k]].x, W.rn[nodes[j.k]].y], ...j.pts] });
+      }
+    } else links = W.findLinks(plan_nodes(all), all);
+    const chain = all.filter((id) => !trimmed.has(id));
+    let len = 0, joinLen = 0;
     const segs = [];
     for (const id of chain) {
       const e = W.re[id];
       len += e.len;
       segs.push([[W.rn[e.a].x, W.rn[e.a].y], [W.rn[e.b].x, W.rn[e.b].y]]);
     }
+    for (const j of joins) { joinLen += RT.polyLen(j.line); segs.push(j.line); }
     const set = new Set();
     const r = (st === 1 ? 2 : 7) + B.TRACKS[tracks].gusurAdd.grade; // old single-track bed; a 2nd track needs more land
     for (const s of segs) for (const b of W.buildingsAlong(s, r)) set.add(b);
@@ -165,15 +206,21 @@
     // reactivating as double track means laying a whole new second track next to the old bed
     const perKm = (st === 1 ? B.REACT_PER_KM * 0.4 : B.REACT_PER_KM) + (tracks === 2 ? B.MODES.grade.perKm * 0.6 : 0);
     const nodes = plan_nodes(chain);
-    const links = W.findLinks(nodes, chain);
-    const cross = links.flatMap((l) => W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y));
-    const cost = { track: (len / 1000) * perKm, bridge: bridges * 9e9 * (tracks === 2 ? 2 : 1), gusur: g.cost * gusurMult(), links: links.length * B.WESEL * tracks + cross.length * B.WESEL };
+    const cross = [
+      ...links.flatMap((l) => W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y)),
+      ...joins.flatMap((j) => { const a = j.line[j.line.length - 1], b = j.line[j.line.length - 2]; return W.crossoverTargets(a[0], a[1], b[0] - a[0], b[1] - a[1]); }),
+    ];
+    const cost = {
+      track: (len / 1000) * perKm + (joinLen / 1000) * B.MODES.grade.perKm * B.TRACKS[tracks].costF, // joins are new track
+      bridge: bridges * 9e9 * (tracks === 2 ? 2 : 1), gusur: g.cost * gusurMult(),
+      links: (links.length + joins.length) * B.WESEL * tracks + cross.length * B.WESEL,
+    };
     cost.total = cost.track + cost.bridge + cost.gusur + cost.links;
     const named = chain.find((id) => W.re[id].name >= 0);
     const name = named !== undefined ? W.names[W.re[named].name] : '';
     // does it reach working track at all (directly or through a new wesel)?
-    const connected = links.length > 0 || nodes.some((n) => W.rn[n].e.some((k) => W.railUsable(W.re[k])));
-    return { kind: 'react', edgeId, chain, segs, len, gusur, g, bridges, cost, errors: [], st, name, links, cross, connected, tracks };
+    const connected = links.length > 0 || joins.length > 0 || nodes.some((n) => W.rn[n].e.some((k) => W.railUsable(W.re[k])));
+    return { kind: 'react', edgeId, chain, segs, len: len + joinLen, gusur, g, bridges, cost, errors: [], st, name, links, joins, trimmed: [...trimmed], cross, connected, tracks, smooth };
   };
   function plan_nodes(chain) {
     const s = new Set();
@@ -183,19 +230,33 @@
   B.commitReactivate = function (plan, free) {
     const G = RT.G;
     if (!free && plan.cost.total > G.money) return 'Dana tidak cukup';
-    // work out joins while the chain is still dead, so no crossover can land on the chain itself
-    const links = W.findLinks(plan_nodes(plan.chain), plan.chain);
-    const cross = links.flatMap((l) => W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y));
+    // joins and crossovers were worked out while the chain was still dead (plan time), so nothing
+    // can land on the chain itself
     for (const id of plan.chain) { W.re[id].st = 0; W.re[id].built = true; W.re[id].tracks = plan.tracks; }
-    plan.made = W.applyLinks(links, 'grade', plan.tracks).length;
-    plan.crossMade = W.buildCrossovers(cross, 'grade', plan.tracks);
+    let made = W.applyLinks(plan.links || [], 'grade', plan.tracks).length;
+    const chainSet = new Set(plan.chain);
+    for (const j of plan.joins || []) {
+      let prev = j.from;
+      j.pts.forEach((p, i) => {
+        let n;
+        if (i === j.pts.length - 1) {
+          const s = W.snapRail(p[0], p[1], 3, (e, k) => W.railUsable(e) && !chainSet.has(k));
+          n = s ? W.railNodeAt(s) : W.addRailNode(p[0], p[1]);
+        } else n = W.addRailNode(p[0], p[1]);
+        W.re[W.addRailEdge(prev, n, 0, 'grade', true)].tracks = plan.tracks;
+        prev = n;
+      });
+      made++;
+    }
+    plan.made = made;
+    plan.crossMade = W.buildCrossovers(plan.cross || [], 'grade', plan.tracks);
     W.demolish(plan.gusur);
     if (!free) {
       S.spend(plan.cost.track + plan.cost.bridge + plan.cost.links, 'build');
       S.spend(plan.cost.gusur, 'gusur');
       G.approval = Math.max(0, G.approval - plan.g.anger);
       const e = W.re[plan.edgeId];
-      G.actions.push({ t: 'react', x: (W.rn[e.a].x + W.rn[e.b].x) / 2, y: (W.rn[e.a].y + W.rn[e.b].y) / 2, tracks: plan.tracks });
+      G.actions.push({ t: 'react', x: (W.rn[e.a].x + W.rn[e.b].x) / 2, y: (W.rn[e.a].y + W.rn[e.b].y) / 2, tracks: plan.tracks, smooth: plan.smooth ? 1 : 0 });
     }
     G.netDirty = true;
     return null;
@@ -207,13 +268,20 @@
       // Saves from before track types: plan with the old (single) corridor so exactly the same buildings
       // go, but run the result as double track so nothing gets slower after loading.
       const legacy = (p) => { if (!a.tracks) p.tracks = 2; return p; };
-      if (a.t === 'rail') B.commitRail(legacy(B.planRail(a.pts, a.mode, a.tracks || 1)), true);
+      // autoJoin stays on: new saves already hold their joins (snapped ends, so nothing changes);
+      // lines built before smooth joins get their loose ends curved in now instead of a straight wesel
+      if (a.t === 'rail') {
+        let p = B.planRail(a.pts, a.mode, a.tracks || 1, true);
+        if (p.errors.length) p = B.planRail(a.pts, a.mode, a.tracks || 1, false); // a curve that doesn't fit: keep it as built
+        B.commitRail(legacy(p), true);
+      }
       else if (a.t === 'station') {
         const s = W.snapRail(a.x, a.y, 3);
         if (s) B.commitStation(B.planStation(s, a.name), true);
       } else if (a.t === 'react') {
         const s = W.snapRail(a.x, a.y, 3, (e) => e.st === 1 || e.st === 2);
-        if (s) B.commitReactivate(legacy(B.planReactivate(s.edge, a.tracks || 1)), true);
+        // older reactivations get the smooth join too (only smooth:0 keeps the straight wesel)
+        if (s) B.commitReactivate(legacy(B.planReactivate(s.edge, a.tracks || 1, a.smooth !== 0)), true);
       }
     }
   };

@@ -525,6 +525,138 @@
     const gentle = cands.filter((c) => c.dot >= 0.85).sort((a, b) => a.len - b.len);
     return gentle[0] || cands.sort((a, b) => b.dot - a.dot)[0];
   };
+  // Smooth automatic join. `back` = points of the joining line starting at its loose end and going
+  // inward ([[x,y], ...]). Finds working track ahead of the end and returns a curve that leaves the
+  // line at back[k] and merges into that track tangentially, heading toward `towards` (or, for a
+  // head-on approach, toward the nearest station). k > 0 means the last k segments of the line are
+  // dropped so the curve has room for a gentle radius.
+  //   → { k, pts: [[x,y], ...] (curve after back[k], last point lies on the track), straight }
+  // From a point on a track edge, travel `dist` metres along the track in direction (dx,dy),
+  // taking the straightest continuation at each node. Returns {x, y} or null if the track ends.
+  W.walkTrack = function (snap, dx, dy, dist, ok) {
+    let id = snap.edge, e = W.re[id];
+    let A = W.rn[e.a], B = W.rn[e.b];
+    let fwd = (B.x - A.x) * dx + (B.y - A.y) * dy >= 0; // heading toward e.b?
+    let x = snap.x, y = snap.y, left = dist;
+    for (let guard = 0; guard < 500; guard++) {
+      const N = fwd ? B : A, n = fwd ? e.b : e.a;
+      const seg = Math.hypot(N.x - x, N.y - y);
+      if (seg >= left) { const f = left / (seg || 1); return { x: x + (N.x - x) * f, y: y + (N.y - y) * f }; }
+      left -= seg; x = N.x; y = N.y;
+      const hx = (N.x - (fwd ? A : B).x) / (e.len || 1), hy = (N.y - (fwd ? A : B).y) / (e.len || 1);
+      let best = -1, bd = 0.9;
+      for (const k of W.rn[n].e) {
+        if (k === id || W.re[k].dead || (ok && !ok(W.re[k], k))) continue;
+        const o = W.rn[W.otherEnd(W.re[k], n)];
+        const d = ((o.x - N.x) * hx + (o.y - N.y) * hy) / (W.re[k].len || 1);
+        if (d > bd) { bd = d; best = k; }
+      }
+      if (best < 0) return null;
+      id = best; e = W.re[id]; A = W.rn[e.a]; B = W.rn[e.b];
+      fwd = e.a === n;
+    }
+    return null;
+  };
+  W.JOIN_R = 160; // target leg length; gives curve radii well above the 120 m minimum
+  W.planJoin = function (back, ok) {
+    if (back.length < 2) return null;
+    const E = back[0];
+    let j = 1;
+    while (j < back.length - 1 && Math.hypot(back[j][0] - E[0], back[j][1] - E[1]) < 3) j++;
+    const hl = Math.hypot(E[0] - back[j][0], E[1] - back[j][1]) || 1;
+    const hx = (E[0] - back[j][0]) / hl, hy = (E[1] - back[j][1]) / hl;
+    const near = W.linkFrom(E[0], E[1], hx, hy, ok);
+    if (!near) return null;
+    const on = W.snapRail(near.x, near.y, 1, ok);
+    if (!on) return null;
+    const T = W.re[on.edge], TA = W.rn[T.a], TB = W.rn[T.b];
+    let ux = (TB.x - TA.x) / (T.len || 1), uy = (TB.y - TA.y) / (T.len || 1);
+    const cos = hx * ux + hy * uy;
+    const theta = Math.acos(Math.min(1, Math.abs(cos))) * 180 / Math.PI;
+    if (theta < 20) return { k: 0, pts: [[near.x, near.y]], straight: true }; // already nearly parallel
+    // corner C: where the end's heading meets the track line
+    const den = hx * uy - hy * ux;
+    const t0 = ((TA.x - E[0]) * uy - (TA.y - E[1]) * ux) / den;
+    let Cx = E[0] + hx * t0, Cy = E[1] + hy * t0;
+    // which way to merge: the way the line already leans; head-on → toward the nearest station
+    let m = cos >= 0 ? 1 : -1;
+    if (theta > 75 && RT.G) {
+      let best = Infinity;
+      for (const s of RT.G.stops) {
+        if (s.type !== 'rail') continue;
+        const d = Math.hypot(s.x - Cx, s.y - Cy);
+        if (d < best && d < 4000) { best = d; m = (s.x - Cx) * ux + (s.y - Cy) * uy >= 0 ? 1 : -1; }
+      }
+    }
+    ux *= m; uy *= m;
+    // Walk back along the line until, from back[k] along the line's own direction THERE, the corner
+    // with the track is far enough away for a gentle turn. Using the local direction keeps the curve
+    // tangent to the line where it leaves it, even when the line itself was drawn curving.
+    const ix = ux / m, iy = uy / m; // track axis (unsigned) for the corner intersection
+    const Cx0 = Cx, Cy0 = Cy;
+    // Try progressively longer approach legs until the resulting curve is gentle enough (the radius
+    // is measured on the actual geometry, including where it leaves the existing line).
+    let bestTry = null;
+    for (const f of [1, 1.4, 1.9, 2.6, 3.4]) {
+      const r = attempt((50 + W.JOIN_R * (theta / 90)) * f);
+      if (!r) break;
+      if (!bestTry || r.minR > bestTry.minR) bestTry = r;
+      if (r.minR >= W.JOIN_MIN_R) break;
+    }
+    return bestTry || { k: 0, pts: [[near.x, near.y]], straight: true };
+
+    function attempt(need) {
+    Cx = Cx0; Cy = Cy0;
+    let k = 0, cum = 0, t = t0;
+    for (;;) {
+      if (k > 0) {
+        let q = k + 1;
+        while (q < back.length - 1 && Math.hypot(back[q][0] - back[k][0], back[q][1] - back[k][1]) < 3) q++;
+        if (q >= back.length) break;
+        const L0 = Math.hypot(back[k][0] - back[q][0], back[k][1] - back[q][1]) || 1;
+        const kx = (back[k][0] - back[q][0]) / L0, ky = (back[k][1] - back[q][1]) / L0;
+        const dk = kx * iy - ky * ix;
+        if (Math.abs(dk) > 1e-6) {
+          const tk = ((TA.x - back[k][0]) * iy - (TA.y - back[k][1]) * ix) / dk;
+          if (tk > 0) { t = tk; Cx = back[k][0] + kx * tk; Cy = back[k][1] + ky * tk; }
+        }
+      }
+      if (t >= need || k >= back.length - 1 || cum >= 500) break;
+      cum += Math.hypot(back[k + 1][0] - back[k][0], back[k + 1][1] - back[k][1]);
+      k++;
+    }
+    const leg = Math.max(need * 0.8, t);
+    const P0 = back[k];
+    // merge point: follow this very track (not a parallel one) from the corner for `leg` metres
+    const along = (Cx - on.x) * ux + (Cy - on.y) * uy; // corner's position along the track from `on`
+    const w = W.walkTrack(on, ux, uy, Math.max(20, along + leg), ok);
+    if (!w) return null;
+    const P1x = w.x, P1y = w.y;
+    const approx = Math.hypot(Cx - P0[0], Cy - P0[1]) + Math.hypot(P1x - Cx, P1y - Cy);
+    const n = Math.max(3, Math.ceil(approx / 18));
+    const pts = [];
+    for (let i = 1; i <= n; i++) {
+      const tt = i / n, uu = 1 - tt;
+      pts.push([uu * uu * P0[0] + 2 * uu * tt * Cx + tt * tt * P1x, uu * uu * P0[1] + 2 * uu * tt * Cy + tt * tt * P1y]);
+    }
+    const geo = k + 1 < back.length ? [back[k + 1], P0, ...pts] : [P0, ...pts];
+    return { k, pts, straight: false, minR: W.minRadius(geo) };
+    }
+  };
+  W.JOIN_MIN_R = 130;
+  W.minRadius = function (p) {
+    let r = Infinity;
+    for (let i = 1; i < p.length - 1; i++) {
+      const l1 = Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]), l2 = Math.hypot(p[i + 1][0] - p[i][0], p[i + 1][1] - p[i][1]);
+      if (l1 < 0.5 || l2 < 0.5) continue;
+      const a1 = Math.atan2(p[i][1] - p[i - 1][1], p[i][0] - p[i - 1][0]), a2 = Math.atan2(p[i + 1][1] - p[i][1], p[i + 1][0] - p[i][0]);
+      let d = Math.abs(a2 - a1);
+      if (d > Math.PI) d = 2 * Math.PI - d;
+      if (d > 0.01) r = Math.min(r, Math.min(l1, l2) / (2 * Math.sin(d / 2)));
+    }
+    return r;
+  };
+
   // returns the junctions made: [{n: node on the existing track, dx, dy: direction the new line leaves it}]
   W.applyLinks = function (links, mode, tracks) {
     const made = [];
