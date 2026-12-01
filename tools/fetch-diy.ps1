@@ -27,7 +27,7 @@ $HW_MAJOR = 'motorway|trunk|primary|secondary|tertiary|unclassified|motorway_lin
 function Query($kind, $b) {
   $bb = BB $b
   switch ($kind) {
-    'rail'   { "[out:json][timeout:180];(way[railway~`"^(rail|light_rail|subway|narrow_gauge|construction|disused|abandoned)$`"]($bb);node[railway~`"^(station|halt)$`"]($bb););out body;>;out skel qt;" }
+    'rail'   { "[out:json][timeout:180];(way[railway~`"^(rail|light_rail|subway|narrow_gauge|tram|monorail|funicular|construction|disused|abandoned)$`"]($bb);node[railway~`"^(station|halt)$`"]($bb););out body;>;out skel qt;" }
     'water'  { "[out:json][timeout:180];(way[waterway~`"^(river|canal)$`"]($bb););out geom qt;" }
     'places' { "[out:csv(::lat,::lon,place,name;false;`"|`")][timeout:90];(node[place~`"^(city|town|suburb|village|quarter|neighbourhood)$`"]($bb););out qt;" }
     'pois'   { "[out:csv(::lat,::lon,amenity,shop,tourism,office,name;false;`"|`")][timeout:180];(node[amenity~`"^(school|university|college|hospital|clinic|marketplace|place_of_worship|bank)$`"]($bb);node[shop~`"^(mall|supermarket|department_store)$`"]($bb);node[tourism~`"^(attraction|museum|hotel)$`"]($bb);node[office]($bb);way[amenity~`"^(school|university|college|hospital|marketplace)$`"]($bb);way[shop~`"^(mall|department_store)$`"]($bb);way[aeroway=aerodrome]($bb););out center qt;" }

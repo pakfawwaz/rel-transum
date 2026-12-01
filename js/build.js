@@ -8,12 +8,33 @@
     grade: { name: 'Di atas tanah', perKm: 95e9, gusurR: 9, bridge: 20e9, crossing: 2.5e9, color: '#4a4a4a' },
     elev: { name: 'Layang', perKm: 420e9, gusurR: 1.2, bridge: 0, crossing: 0, color: '#6b5bd6' },
     tunnel: { name: 'Bawah tanah', perKm: 1.35e12, gusurR: 0, bridge: 0, crossing: 0, color: '#1f8a70' },
+    street: { name: 'Di jalan raya', perKm: 55e9, gusurR: 0, bridge: 0, crossing: 0, color: '#8d6e63' }, // trams: rails in the road
+    aerial: { name: 'Kabel udara', perKm: 60e9, gusurR: 0.6, bridge: 0, crossing: 0, color: '#37474f' }, // gondola: only towers
   };
   B.STATION = {
     grade: { cost: 40e9, hl: 95, hw: 18 },
     elev: { cost: 160e9, hl: 80, hw: 12 },
     tunnel: { cost: 520e9, hl: 22, hw: 9 }, // only entrances touch the surface
+    street: { cost: 4e9, hl: 25, hw: 3 },  // tram stop: a platform island in the road
+    aerial: { cost: 30e9, hl: 18, hw: 9 },
   };
+  // Rail systems ("jenis rel"). Each is its own network: a train runs only on the systems it lists
+  // (S.VEH[*].systems). minR: tightest curve; spacing: minimum distance between its stations.
+  B.SYSTEMS = {
+    heavy: { name: 'Kereta konvensional', icon: '🚆', modes: ['grade', 'elev', 'tunnel'], costF: 1, minR: 120, spacing: 500, color: '#3d3d3d', desc: 'Rel 1067 mm seperti jaringan KAI: KRL, KRD, kereta jarak jauh.' },
+    hsr: { name: 'Kereta cepat', icon: '🚄', modes: ['elev', 'grade', 'tunnel'], costF: 2.3, minR: 2500, spacing: 8000, color: '#1d3557', desc: '250–350 km/jam, rel 1435 mm. Tikungan harus sangat landai (R ≥ 2,5 km).' },
+    metro: { name: 'MRT / metro', icon: '🚇', modes: ['tunnel', 'elev', 'grade'], costF: 1.15, minR: 200, spacing: 700, color: '#6a1b9a', desc: 'Kereta kapasitas besar di bawah tanah/layang, headway rapat.' },
+    lrt: { name: 'LRT', icon: '🚈', modes: ['elev', 'grade', 'tunnel'], costF: 0.8, minR: 80, spacing: 500, color: '#00897b', desc: 'Kereta ringan, tikungan lebih tajam, lebih murah dari MRT.' },
+    tram: { name: 'Trem', icon: '🚋', modes: ['street', 'grade'], costF: 1, minR: 20, spacing: 250, color: '#8d6e63', desc: 'Rel di jalan raya: digambar mengikuti jalan asli, tanpa gusur. Lambat karena berbagi jalan.' },
+    monorail: { name: 'Monorel', icon: '🚝', modes: ['elev'], costF: 0.75, minR: 70, spacing: 500, color: '#78909c', desc: 'Satu balok beton layang — gusur hanya untuk tiang.' },
+    maglev: { name: 'Maglev', icon: '🧲', modes: ['elev', 'tunnel'], costF: 3.2, minR: 3000, spacing: 10000, color: '#7b1fa2', desc: 'Melayang magnetis, 400+ km/jam. Sangat mahal, tikungan sangat landai.' },
+    apm: { name: 'People mover', icon: '🚐', modes: ['elev', 'grade', 'tunnel'], costF: 0.6, minR: 40, spacing: 300, color: '#0288d1', desc: 'Kereta otomatis tanpa masinis untuk jarak pendek (bandara, kampus).' },
+    funicular: { name: 'Funikular', icon: '⛰', modes: ['grade', 'tunnel'], costF: 0.9, minR: 150, spacing: 200, maxLen: 3000, color: '#bc6c25', desc: 'Kereta kabel di lereng curam, dua kabin bergantian. Maks 3 km.' },
+    cog: { name: 'Kereta bergigi', icon: '⚙', modes: ['grade', 'tunnel'], costF: 1.1, minR: 80, spacing: 500, color: '#6d4c41', desc: 'Rel bergigi untuk tanjakan, seperti Ambarawa–Bedono.' },
+    narrow: { name: 'Lori / rel sempit', icon: '🚂', modes: ['grade', 'street'], costF: 0.4, minR: 40, spacing: 300, color: '#a1887f', desc: 'Rel 600–762 mm ala lori tebu: murah, lambat, cocok wisata.' },
+    gondola: { name: 'Kereta gantung', icon: '🚡', modes: ['aerial'], costF: 1, minR: 0, maxTurn: 15, spacing: 300, maxLen: 8000, color: '#37474f', desc: 'Kabin di kabel udara, lurus antar tiang — gusur hanya untuk tiang.' },
+  };
+  B.sys = (k) => B.SYSTEMS[k] || B.SYSTEMS.heavy;
   // Jenis rel: drawn as one line either way. Double track costs more and needs a slightly wider
   // corridor; single track forces trains to take turns, which caps a line's frequency (see S.lineGeometry).
   B.TRACKS = {
@@ -48,12 +69,12 @@
   // pts: [[x,y,snapped], ...] in metres; snapped=1 means the point sits on existing rail
   // autoJoin: loose ends near working track get a curved, tangential join (W.planJoin) baked into
   // the line itself. Replays pass false: saved lines already contain their joins.
-  B.planRail = function (pts0, mode, tracks = 2, autoJoin = true) {
-    const M = B.MODES[mode], TT = B.TRACKS[tracks];
+  B.planRail = function (pts0, mode, tracks = 2, autoJoin = true, sys = 'heavy') {
+    const M = B.MODES[mode], TT = B.TRACKS[tracks], SY = B.sys(sys);
     let pts = pts0;
     const joins = [];
-    if (autoJoin && pts.length >= 2) {
-      const usable = (e) => W.railUsable(e);
+    if (autoJoin && pts.length >= 2 && mode !== 'aerial') {
+      const usable = (e) => W.railUsable(e) && (e.sys || 'heavy') === sys; // joins stay within the system
       const tail = pts[pts.length - 1][2] ? null : W.planJoin(pts.slice().reverse(), usable);
       if (tail) {
         pts = pts.slice(0, pts.length - tail.k).concat(tail.pts.map((p, i) => (i === tail.pts.length - 1 ? [p[0], p[1], 1] : [p[0], p[1], 0, 1])));
@@ -77,11 +98,10 @@
     // where the line joins a double track (two parallel OSM ways), the other track(s) get crossovers too
     const cross = [];
     if (pts.length >= 2) for (const [i, j] of [[0, 1], [pts.length - 1, pts.length - 2]]) {
-      if (pts[i][2]) cross.push(...W.crossoverTargets(pts[i][0], pts[i][1], pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]));
+      if (pts[i][2]) cross.push(...W.crossoverTargets(pts[i][0], pts[i][1], pts[j][0] - pts[i][0], pts[j][1] - pts[i][1], sys));
     }
-    for (const l of links) cross.push(...W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y));
     const cost = {
-      track: (len / 1000) * M.perKm * TT.costF,
+      track: (len / 1000) * M.perKm * TT.costF * SY.costF,
       bridge: water.n * M.bridge * (tracks === 2 ? 1.5 : 1),
       crossing: roads * M.crossing,
       gusur: g.cost * gusurMult(),
@@ -89,24 +109,31 @@
     };
     cost.total = cost.track + cost.bridge + cost.crossing + cost.gusur + cost.links;
     const errors = [];
+    if (!SY.modes.includes(mode)) errors.push(`${SY.name} tidak bisa dibangun ${M.name.toLowerCase()}`);
     if (len < 50) errors.push('Rel terlalu pendek');
-    if (turn > 70) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°) — pakai mode Lengkung/Bebas`);
-    else if (minR < B.MIN_RADIUS) errors.push(`Radius tikungan ${Math.round(minR)} m — minimal ${B.MIN_RADIUS} m`);
-    return { kind: 'rail', mode, tracks, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links, cross, joins };
+    if (SY.maxLen && len > SY.maxLen) errors.push(`${SY.name} maksimal ${RT.fmtKm(SY.maxLen)}`);
+    const maxTurn = SY.maxTurn || (mode === 'street' ? 110 : 70); // trams turn at street corners
+    if (turn > maxTurn) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°)${mode === 'street' ? '' : ' — pakai mode Lengkung/Bebas'}`);
+    else if (mode !== 'street' && SY.minR && minR < SY.minR) errors.push(`Radius tikungan ${Math.round(minR)} m — ${SY.name} minimal ${RT.fmtKm(SY.minR)}`);
+    return { kind: 'rail', mode, tracks, sys, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links, cross, joins };
   };
 
   B.commitRail = function (plan, free) {
     const G = RT.G;
     if (!free && plan.cost.total > G.money) return 'Dana tidak cukup';
     if (!free && plan.errors.length) return plan.errors[0]; // replays always rebuild what was built
+    const sys = plan.sys || 'heavy';
     const nodes = plan.pts.map((p) => {
       if (p[2]) {
-        const s = W.snapRail(p[0], p[1], 3);
+        const s = W.snapRail(p[0], p[1], 3, (e) => (e.sys || 'heavy') === sys) || W.snapRail(p[0], p[1], 3);
         if (s) return W.railNodeAt(s);
       }
       return W.addRailNode(p[0], p[1]);
     });
-    for (let i = 1; i < nodes.length; i++) if (nodes[i] !== nodes[i - 1]) W.re[W.addRailEdge(nodes[i - 1], nodes[i], 0, plan.mode, true)].tracks = plan.tracks;
+    for (let i = 1; i < nodes.length; i++) if (nodes[i] !== nodes[i - 1]) {
+      const e = W.re[W.addRailEdge(nodes[i - 1], nodes[i], 0, plan.mode, true)];
+      e.tracks = plan.tracks; e.sys = sys;
+    }
     plan.made = W.applyLinks(W.findLinks([nodes[0], nodes[nodes.length - 1]]), plan.mode, plan.tracks).length;
     plan.crossMade = W.buildCrossovers(plan.cross || [], plan.mode, plan.tracks);
     W.demolish(plan.gusur);
@@ -114,7 +141,7 @@
       S.spend(plan.cost.track + plan.cost.bridge + plan.cost.crossing + plan.cost.links, 'build');
       S.spend(plan.cost.gusur, 'gusur');
       G.approval = Math.max(0, G.approval - plan.g.anger);
-      G.actions.push({ t: 'rail', pts: plan.pts, mode: plan.mode, tracks: plan.tracks });
+      G.actions.push({ t: 'rail', pts: plan.pts, mode: plan.mode, tracks: plan.tracks, sys });
     }
     G.netDirty = true;
     return null;
@@ -124,19 +151,20 @@
     const e = W.re[snap.edge];
     const A = W.rn[e.a], Bn = W.rn[e.b];
     const ux = (Bn.x - A.x) / e.len, uy = (Bn.y - A.y) / e.len;
-    const mode = e.mode;
+    const mode = e.mode, sys = e.sys || 'heavy', SY = B.sys(sys);
     const P = B.STATION[mode];
-    const gusur = W.buildingsInRect(snap.x, snap.y, ux, uy, P.hl, P.hw);
+    // a tram stop sits in the road; other stations clear their footprint
+    const gusur = mode === 'street' ? [] : W.buildingsInRect(snap.x, snap.y, ux, uy, P.hl, P.hw);
     const g = W.gusurSummary(gusur);
     const errors = [];
-    const near = RT.G.stops.find((s) => s.type === 'rail' && Math.hypot(s.x - snap.x, s.y - snap.y) < 500);
-    if (near) errors.push(`Terlalu dekat dengan Stasiun ${near.name} (min. 500 m)`);
+    const near = RT.G.stops.find((s) => s.type === 'rail' && Math.hypot(s.x - snap.x, s.y - snap.y) < SY.spacing && S.stationSystems(s).has(sys));
+    if (near) errors.push(`Terlalu dekat dengan ${near.name} (${SY.name} min. ${RT.fmtKm(SY.spacing)})`);
     if (e.st === 2) errors.push('Rel ini jalur mati — reaktivasi dulu');
     // every parallel track under the platform gets served (double track / passing loops)
     const tracks = W.tracksAt(snap.x, snap.y, ux, uy, S.STATION_HW[mode] || P.hw);
-    const cost = { station: P.cost * (1 + 0.25 * Math.max(0, tracks.length - 1)), gusur: g.cost * gusurMult() };
+    const cost = { station: P.cost * Math.sqrt(SY.costF) * (1 + 0.25 * Math.max(0, tracks.length - 1)), gusur: g.cost * gusurMult() };
     cost.total = cost.station + cost.gusur;
-    return { kind: 'station', snap, x: snap.x, y: snap.y, ux, uy, mode, P, gusur, g, cost, errors, tracks, name: name || W.nearestName(snap.x, snap.y) };
+    return { kind: 'station', snap, x: snap.x, y: snap.y, ux, uy, mode, sys, P, gusur, g, cost, errors, tracks, name: name || W.nearestName(snap.x, snap.y) };
   };
   B.commitStation = function (plan, free) {
     const G = RT.G;
@@ -161,9 +189,9 @@
   // Old saves replay with smooth=false (straight wesel, as they were built).
   B.planReactivate = function (edgeId, tracks = 1, smooth = true) {
     const all = W.railChain(edgeId);
-    const st = W.re[edgeId].st;
+    const st = W.re[edgeId].st, sys = W.re[edgeId].sys || 'heavy';
     const inChain = new Set(all);
-    const usable = (e) => W.railUsable(e);
+    const usable = (e) => W.railUsable(e) && (e.sys || 'heavy') === sys;
     const joins = [], trimmed = new Set();
     let links = [];
     if (smooth) {
@@ -207,8 +235,8 @@
     const perKm = (st === 1 ? B.REACT_PER_KM * 0.4 : B.REACT_PER_KM) + (tracks === 2 ? B.MODES.grade.perKm * 0.6 : 0);
     const nodes = plan_nodes(chain);
     const cross = [
-      ...links.flatMap((l) => W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y)),
-      ...joins.flatMap((j) => { const a = j.line[j.line.length - 1], b = j.line[j.line.length - 2]; return W.crossoverTargets(a[0], a[1], b[0] - a[0], b[1] - a[1]); }),
+      ...links.flatMap((l) => W.crossoverTargets(l.x, l.y, l.fx - l.x, l.fy - l.y, sys)),
+      ...joins.flatMap((j) => { const a = j.line[j.line.length - 1], b = j.line[j.line.length - 2]; return W.crossoverTargets(a[0], a[1], b[0] - a[0], b[1] - a[1], sys); }),
     ];
     const cost = {
       track: (len / 1000) * perKm + (joinLen / 1000) * B.MODES.grade.perKm * B.TRACKS[tracks].costF, // joins are new track
@@ -220,7 +248,7 @@
     const name = named !== undefined ? W.names[W.re[named].name] : '';
     // does it reach working track at all (directly or through a new wesel)?
     const connected = links.length > 0 || joins.length > 0 || nodes.some((n) => W.rn[n].e.some((k) => W.railUsable(W.re[k])));
-    return { kind: 'react', edgeId, chain, segs, len: len + joinLen, gusur, g, bridges, cost, errors: [], st, name, links, joins, trimmed: [...trimmed], cross, connected, tracks, smooth };
+    return { kind: 'react', edgeId, chain, segs, len: len + joinLen, gusur, g, bridges, cost, errors: [], st, name, links, joins, trimmed: [...trimmed], cross, connected, tracks, smooth, sys };
   };
   function plan_nodes(chain) {
     const s = new Set();
@@ -243,7 +271,8 @@
           const s = W.snapRail(p[0], p[1], 3, (e, k) => W.railUsable(e) && !chainSet.has(k));
           n = s ? W.railNodeAt(s) : W.addRailNode(p[0], p[1]);
         } else n = W.addRailNode(p[0], p[1]);
-        W.re[W.addRailEdge(prev, n, 0, 'grade', true)].tracks = plan.tracks;
+        const ne = W.re[W.addRailEdge(prev, n, 0, 'grade', true)];
+        ne.tracks = plan.tracks; ne.sys = plan.sys || 'heavy';
         prev = n;
       });
       made++;
@@ -271,8 +300,8 @@
       // autoJoin stays on: new saves already hold their joins (snapped ends, so nothing changes);
       // lines built before smooth joins get their loose ends curved in now instead of a straight wesel
       if (a.t === 'rail') {
-        let p = B.planRail(a.pts, a.mode, a.tracks || 1, true);
-        if (p.errors.length) p = B.planRail(a.pts, a.mode, a.tracks || 1, false); // a curve that doesn't fit: keep it as built
+        let p = B.planRail(a.pts, a.mode, a.tracks || 1, true, a.sys || 'heavy');
+        if (p.errors.length) p = B.planRail(a.pts, a.mode, a.tracks || 1, false, a.sys || 'heavy'); // a curve that doesn't fit: keep it as built
         B.commitRail(legacy(p), true);
       }
       else if (a.t === 'station') {

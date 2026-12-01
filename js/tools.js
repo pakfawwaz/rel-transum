@@ -11,7 +11,7 @@
     else if (m === 'railline') T.draft = { veh: opts.veh || 'krl', pts: [], legs: [], error: null, color: nextColor(), count: 2 };
     else if (m === 'track') {
       const prev = T.draft || {};
-      T.draft = { mode: opts.trackMode || prev.mode || 'grade', draw: prev.draw || 'free', tracks: prev.tracks || 2, pts: [], marks: [], ctrl: null, dir: null };
+      T.draft = { mode: opts.trackMode || prev.mode || 'grade', draw: prev.draw || 'free', tracks: prev.tracks || 2, sys: prev.sys || 'heavy', pts: [], marks: [], ctrl: null, dir: null };
     }
     else T.draft = null;
     void G;
@@ -116,9 +116,14 @@
     } else if (T.mode === 'railline') {
       T.hover.stop = stopNear(sx, sy, 'rail', 16);
     } else if (T.mode === 'track') {
-      const snap = W.snapRail(wx, wy, Math.max(B.SNAP_M, 14 * px), (e) => e.st !== 2 && e.st !== 1);
+      const sys = T.draft.sys;
+      const snap = W.snapRail(wx, wy, Math.max(B.SNAP_M, 14 * px), (e) => e.st !== 2 && e.st !== 1 && (e.sys || 'heavy') === sys);
       T.hover.snap = snap;
       T.hover.pt = snap ? [snap.x, snap.y, 1] : [wx, wy, 0];
+      if (!snap && T.draft.mode === 'street') { // street track: clicks land on the road
+        const n = W.snapRoad(wx, wy, Math.max(40, 20 * px), 4);
+        if (n >= 0) T.hover.pt = [W.nodeX[n], W.nodeY[n], 0];
+      }
     } else if (T.mode === 'station' && !T.locked) {
       const snap = W.snapRail(wx, wy, Math.max(25, 16 * px));
       T.plan = snap ? B.planStation(snap) : null;
@@ -165,12 +170,20 @@
       if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 10) return T.finishTrack();
       if (d.draw === 'curve' && !d.ctrl) { d.ctrl = [T.hover.wx, T.hover.wy]; RT.UI.refreshPanel(); return; }
       const add = T.segmentTo(p);
+      // street track: if the previous click sat on a dead-end stub, the new segment starts by coming
+      // straight back out of it — drop that spike instead of making the tram reverse
+      if (d.mode === 'street') {
+        while (d.pts.length >= 2 && add.length && Math.hypot(add[0][0] - d.pts[d.pts.length - 2][0], add[0][1] - d.pts[d.pts.length - 2][1]) < 1.5) {
+          d.pts.pop(); add.shift();
+          d.marks[d.marks.length - 1] = Math.min(d.marks[d.marks.length - 1], d.pts.length);
+        }
+      }
       // 4th field 1 = sample inside a curve (radius-checked); clicked points are corners (angle-checked)
       add.forEach((a, i) => d.pts.push(i === add.length - 1 ? [a[0], a[1], p[2]] : [a[0], a[1], 0, 1]));
       d.ctrl = null;
       d.marks.push(d.pts.length);
       setDirFromEnd(d);
-      T.plan = B.planRail(d.pts, d.mode, d.tracks);
+      T.plan = B.planRail(d.pts, d.mode, d.tracks, true, d.sys);
       if (p[2]) T.finishTrack(); // landed on existing rail: done
       RT.UI.refreshPanel();
     } else if (T.mode === 'station' || T.mode === 'react') {
@@ -190,7 +203,7 @@
         if (!d.pts.length) d.marks = [];
         setDirFromEnd(d);
       }
-      T.plan = d.pts.length >= 2 ? B.planRail(d.pts, d.mode, d.tracks) : null;
+      T.plan = d.pts.length >= 2 ? B.planRail(d.pts, d.mode, d.tracks, true, d.sys) : null;
       RT.UI.refreshPanel();
     } else if (T.locked) { T.locked = false; T.plan = null; RT.UI.refreshPanel(); }
     else T.setMode('select');
@@ -235,8 +248,9 @@
     if (d.pts.length && d.pts[0].id === s.id && d.pts.length >= 3) { d.loop = true; RT.UI.act('draft-create'); return; }
     if (d.pts.some((p) => p.id === s.id)) return RT.UI.toast('Stasiun sudah ada di layanan ini');
     if (d.pts.length) {
-      const r = W.routeRail(S.trackNodes(d.pts[d.pts.length - 1]), S.trackNodes(s));
-      if (!r) return RT.UI.toast(`Tidak ada rel aktif ke ${s.name}`);
+      const v = S.VEH[d.veh];
+      const r = W.routeRail(S.trackNodes(d.pts[d.pts.length - 1]), S.trackNodes(s), v.systems);
+      if (!r) return RT.UI.toast(`Tidak ada rel ${v.systems.map((k) => B.sys(k).name.toLowerCase()).join('/')} ke ${s.name}`);
       d.legs.push(r);
     }
     d.pts.push(s);
@@ -260,9 +274,33 @@
     }
     return out;
   }
+  // Street-running (trams): the track follows real roads between clicks. Rails are two-way, so the
+  // road graph's one-way rules don't apply: take whichever direction gives the shorter route.
+  const streetCache = new Map();
+  function streetPath(from, to) {
+    const a = W.snapRoad(from[0], from[1], 60, 4), b = W.snapRoad(to[0], to[1], 60, 4);
+    if (a < 0 || b < 0 || a === b) return [[to[0], to[1]]];
+    const key = a + ':' + b;
+    if (!streetCache.has(key)) {
+      if (streetCache.size > 200) streetCache.clear();
+      const f = W.routeRoad(a, b, 4), r = W.routeRoad(b, a, 4);
+      let pts = null;
+      if (f && (!r || f.len <= r.len)) pts = f.pts;
+      else if (r) pts = r.pts.slice().reverse();
+      streetCache.set(key, pts);
+    }
+    const pts = streetCache.get(key);
+    if (!pts) return [[to[0], to[1]]];
+    // run node to node: start at the road node (unless we're already on it), end on the road node;
+    // only a click that sits on rail (joining existing track) is kept as the exact end
+    const out = (Math.hypot(from[0] - pts[0][0], from[1] - pts[0][1]) < 1 ? pts.slice(1) : pts).map((q) => [q[0], q[1]]);
+    if (to[2]) out.push([to[0], to[1]]);
+    return out;
+  }
   // points to append when the next segment ends at `p` (start point excluded)
   T.segmentTo = function (p) {
     const d = T.draft, last = d.pts[d.pts.length - 1];
+    if (d.mode === 'street') return streetPath(last, p);
     if (d.draw === 'curve' && d.ctrl) return bezier(last, d.ctrl, p);
     if (d.draw === 'free') {
       let dir = d.dir;
@@ -286,10 +324,20 @@
     RT.UI.refreshPanel();
   };
 
+  // rail service draft: re-route between the picked stations for the chosen train's systems
+  T.rerouteRailDraft = function () {
+    const d = T.draft, v = S.VEH[d.veh];
+    d.legs = [];
+    for (let i = 1; i < d.pts.length; i++) {
+      const r = W.routeRail(S.trackNodes(d.pts[i - 1]), S.trackNodes(d.pts[i]), v.systems);
+      if (!r) { d.pts.length = i; RT.UI.toast(`${v.name} tidak bisa lewat rel ke ${d.pts[i] ? d.pts[i].name : 'stasiun berikutnya'}`, 'bad'); break; }
+      d.legs.push(r);
+    }
+  };
   T.finishTrack = function () {
     const d = T.draft;
     if (!d || d.pts.length < 2) return;
-    T.plan = B.planRail(d.pts, d.mode, d.tracks);
+    T.plan = B.planRail(d.pts, d.mode, d.tracks, true, d.sys);
     T.locked = true;
     RT.UI.refreshPanel();
   };

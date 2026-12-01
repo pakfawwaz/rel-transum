@@ -58,6 +58,9 @@ main { grid-area: main; position: relative; min-width: 0; }
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px; }
 .seg.two { grid-template-columns: repeat(2, 1fr); }
+.seg.sys { grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.seg.sys button { font-size: 18px; padding: 5px 2px; line-height: 1.1; }
+.seg.sys button span { font-size: 9.5px; margin-top: 2px; }
 .seg button { display: flex; flex-direction: column; align-items: center; font-size: 12px; padding: 7px 3px; text-align: center; }
 .seg button small { font-size: 10px; opacity: .8; }
 .pm { display: flex; align-items: center; gap: 8px; margin: 8px 0; }

@@ -35,6 +35,7 @@
       case 'draft-veh':
         T.draft.veh = v; T.draft.fare = undefined;
         if (T.mode === 'bus') T.rerouteBusDraft();
+        else T.rerouteRailDraft();
         UI.refreshPanel(); break;
       case 'draft-count': T.draft.count = Math.max(1, T.draft.count + +v); UI.refreshPanel(); break;
       case 'draft-fare': T.draft.fare = Math.max(0, draftFare() + +v); UI.refreshPanel(); break;
@@ -42,12 +43,22 @@
       case 'draft-create': createFromDraft(); break;
       case 'track-mode':
         T.draft.mode = v;
-        if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, v, T.draft.tracks);
+        if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, v, T.draft.tracks, true, T.draft.sys);
         UI.refreshPanel(); break;
+      case 'track-sys': {
+        // switching system starts a fresh drawing (tracks of different systems don't join)
+        const SY = B.sys(v);
+        T.setMode('track');
+        T.draft.sys = v;
+        T.draft.mode = SY.modes[0]; // each system starts in its typical construction (trem: di jalan)
+        if (v === 'gondola' || v === 'funicular') T.draft.tracks = 1;
+        if (v === 'gondola') T.draft.draw = 'straight';
+        UI.refreshPanel(); break;
+      }
       case 'track-draw': T.setDraw(v); break;
       case 'track-tracks':
         T.draft.tracks = +v;
-        if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, T.draft.mode, T.draft.tracks);
+        if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, T.draft.mode, T.draft.tracks, true, T.draft.sys);
         UI.refreshPanel(); break;
       case 'react-tracks':
         T.reactTracks = +v;
@@ -139,7 +150,8 @@
       ids = d.pts.map((p) => p.stopId ?? (S.busStopAt(p.node) || S.addStop({ type: 'bus', x: p.x, y: p.y, node: p.node, name: p.name })).id);
     } else ids = d.pts.map((p) => p.id);
     const first = G.stops[ids[0]].name, last = G.stops[ids[ids.length - 1]].name;
-    const prefix = T.mode === 'bus' ? (d.veh === 'angkot' ? 'Angkot' : d.veh === 'brt' ? 'Trans' : 'Bus') : (d.veh === 'lrt' ? 'LRT' : d.veh === 'krl' ? 'KRL' : 'KA Lokal');
+    const RAIL_PREFIX = { krl: 'KRL', krd: 'KA Lokal', kajj: 'KA', hsr: 'Kereta Cepat', mrt: 'MRT', lrt: 'LRT', tram: 'Trem', mono: 'Monorel', maglev: 'Maglev', apm: 'People Mover', funi: 'Funikular', cog: 'KA Bergigi', lori: 'Lori', gondola: 'Kereta Gantung' };
+    const prefix = T.mode === 'bus' ? (d.veh === 'angkot' ? 'Angkot' : d.veh === 'brt' ? 'Trans' : 'Bus') : (RAIL_PREFIX[d.veh] || 'KA');
     const nm = `${prefix} ${first} – ${d.loop ? 'Melingkar' : last}`;
     const check = S.computeLegs(v.kind, d.veh, ids, d.loop);
     if (check.error) { d.loop = false; return UI.toast(check.error, 'bad'); }
@@ -272,7 +284,10 @@
     let h = `<div class="head"><input class="title" value="${esc(s.name)}" data-change="stop-name"></div>`;
     h += `<p class="sub">${s.type === 'rail' ? `Stasiun ${s.osm ? '(eksisting)' : '(baru, ' + B.MODES[s.mode].name.toLowerCase() + ')'}` : 'Halte bus'}${s.type === 'bus' ? ' · ' + esc(W.roadNameAt(s.node) || W.ROAD_NAMES[W.nodeCls[s.node]]) : ''}</p>`;
     if (s.type === 'rail' && !S.stationActive(s)) h += `<p class="warn">Belum tersambung rel aktif — reaktivasi jalur atau bangun rel.</p>`;
-    if (s.type === 'rail') h += row('Jalur di stasiun', S.trackNodes(s).length);
+    if (s.type === 'rail') {
+      h += row('Jalur di stasiun', S.trackNodes(s).length);
+      h += row('Jenis rel', [...S.stationSystems(s)].map((k) => `${B.sys(k).icon} ${B.sys(k).name}`).join(', ') || '—');
+    }
     h += row('Pengguna/hari', num(G.stopUse ? G.stopUse[s.id] || 0 : 0));
     h += `<h3>Dilayani</h3><div class="list">`;
     for (const L of lines) h += `<div class="item" data-act="open" data-v="line:${L.id}"><i style="background:${L.color}"></i><div><b>${esc(L.name)}</b></div></div>`;
@@ -283,7 +298,7 @@
 
   function vehButtons(kind) {
     return `<div class="seg">${Object.entries(S.VEH).filter(([, v]) => v.kind === kind).map(([k, v]) =>
-      `<button data-act="draft-veh" data-v="${k}" class="${T.draft.veh === k ? 'on' : ''}">${v.icon} ${v.name}<small>${v.cap} pnp · ${rp(v.price)}</small></button>`).join('')}</div>`;
+      `<button data-act="draft-veh" data-v="${k}" class="${T.draft.veh === k ? 'on' : ''}">${v.icon} ${v.name}<small>${v.systems ? `rel ${v.systems.map((s) => B.sys(s).name.toLowerCase()).join('/')} · ` : ''}${v.cap} pnp · ${rp(v.price)}</small></button>`).join('')}</div>`;
   }
   function draftSummary(newHalte) {
     const d = T.draft, v = S.VEH[d.veh];
@@ -306,7 +321,7 @@
   }
   function panelRailDraft() {
     let h = `<h2>🚆 Layanan kereta baru</h2>${vehButtons('rail')}`;
-    h += `<p class="hint">Klik stasiun berurutan. Kereta lewat rel aktif terpendek. Perlu rel baru? pakai <b>🛤 Bangun Rel</b>.</p>`;
+    h += `<p class="hint">Klik stasiun berurutan. Kereta hanya bisa lewat jenis rel yang cocok (KRL di rel konvensional, trem di rel trem, dst). Perlu rel baru? pakai <b>🛤 Bangun Rel</b>.</p>`;
     return h + draftSummary(0);
   }
   function costRows(c) {
@@ -326,16 +341,23 @@
       + `<p class="hint">${cur === 1 ? 'Jalur tunggal: kereta berpapasan hanya di stasiun, jadi frekuensi terbatas oleh ruas tunggal terpanjang.' : 'Jalur ganda: dua arah jalan bersamaan, frekuensi bebas. Koridor gusur sedikit lebih lebar.'}</p>`;
   }
   function panelTrack() {
-    const d = T.draft, p = T.plan;
-    let h = `<h2>🛤 Bangun rel</h2><div class="seg">${Object.entries(B.MODES).map(([k, m]) =>
-      `<button data-act="track-mode" data-v="${k}" class="${d.mode === k ? 'on' : ''}">${m.name}<small>${rp(m.perKm)}/km</small></button>`).join('')}</div>`;
-    h += tracksButtons('track-tracks', d.tracks, (t) => `${rp(B.MODES[d.mode].perKm * B.TRACKS[t].costF)}/km`);
+    const d = T.draft, p = T.plan, SY = B.sys(d.sys);
+    // 1. which rail system
+    let h = `<h2>🛤 Bangun rel</h2><label>Jenis rel</label><div class="seg sys">${Object.entries(B.SYSTEMS).map(([k, s]) =>
+      `<button data-act="track-sys" data-v="${k}" class="${d.sys === k ? 'on' : ''}" title="${esc(s.desc)}">${s.icon}<span>${s.name}</span></button>`).join('')}</div>`;
+    h += `<p class="hint"><b>${SY.icon} ${SY.name}</b> — ${esc(SY.desc)}${SY.minR ? ` Tikungan min. R ${RT.fmtKm(SY.minR)}.` : ''}</p>`;
+    // 2. how it is built (only the ways this system allows)
+    h += `<div class="seg">${SY.modes.map((k) => { const m = B.MODES[k]; return `<button data-act="track-mode" data-v="${k}" class="${d.mode === k ? 'on' : ''}">${m.name}<small>${rp(m.perKm * SY.costF)}/km</small></button>`; }).join('')}</div>`;
+    if (d.sys !== 'gondola') h += tracksButtons('track-tracks', d.tracks, (t) => `${rp(B.MODES[d.mode].perKm * B.TRACKS[t].costF * SY.costF)}/km`);
     const DRAW = { straight: ['📏 Lurus', 'Klik titik demi titik, garis lurus.'], curve: ['⌒ Lengkung', 'Klik titik kontrol (kotak kuning), lalu titik ujung.'], free: ['〰 Bebas', 'Tiap ruas melengkung mengikuti arah ruas sebelumnya. Mulai dari rel yang ada = cabang menyatu halus.'] };
-    h += `<div class="seg">${Object.entries(DRAW).map(([k, v]) => `<button data-act="track-draw" data-v="${k}" class="${d.draw === k ? 'on' : ''}">${v[0]}</button>`).join('')}</div>`;
-    h += `<p class="hint">${DRAW[d.draw][1]}${d.draw === 'curve' && d.ctrl ? ' <b>Sekarang klik titik ujung.</b>' : ''} Mulai/akhiri di rel yang ada (titik hijau = nyambung). Klik dua kali / Enter untuk selesai, klik kanan untuk mundur. ${d.mode === 'grade' ? 'Di atas tanah: gusur koridor ±9 m.' : d.mode === 'elev' ? 'Layang: gusur hanya bangunan yang kena tiang.' : 'Bawah tanah: tanpa gusur, tapi mahal.'}</p>`;
+    if (d.mode === 'street') h += `<p class="hint">🛣 Rel di jalan: klik titik-titik di jalan, rel otomatis mengikuti jalan asli. Tidak ada gusur.</p>`;
+    else {
+      h += `<div class="seg">${Object.entries(DRAW).map(([k, v]) => `<button data-act="track-draw" data-v="${k}" class="${d.draw === k ? 'on' : ''}">${v[0]}</button>`).join('')}</div>`;
+      h += `<p class="hint">${DRAW[d.draw][1]}${d.draw === 'curve' && d.ctrl ? ' <b>Sekarang klik titik ujung.</b>' : ''} Mulai/akhiri di rel ${SY.name.toLowerCase()} yang ada (titik hijau = nyambung). Klik dua kali / Enter untuk selesai, klik kanan untuk mundur. ${d.mode === 'grade' ? 'Di atas tanah: gusur koridor ±9 m.' : d.mode === 'elev' ? 'Layang: gusur hanya bangunan yang kena tiang.' : d.mode === 'aerial' ? 'Kabel udara: lurus antar tiang, gusur hanya tiang.' : 'Bawah tanah: tanpa gusur, tapi mahal.'}</p>`;
+    }
     if (p && d.pts.length >= 2) {
       h += row('Panjang', RT.fmtKm(p.len));
-      if (isFinite(p.minR)) h += row('Radius tikungan terkecil', `${Math.round(p.minR)} m`, p.minR < B.MIN_RADIUS ? 'bad' : p.minR < 250 ? 'warn' : 'good');
+      if (isFinite(p.minR) && d.mode !== 'street') h += row('Radius tikungan terkecil', `${Math.round(p.minR)} m`, p.minR < SY.minR ? 'bad' : p.minR < SY.minR * 2 ? 'warn' : 'good');
       if (p.water.n) h += row('Melintasi sungai', `${p.water.n}× ${esc(p.water.names.join(', '))}`);
       if (p.roads) h += row('Memotong jalan besar', `${p.roads}×`);
       h += gusurHtml(p.g) + costRows(p.cost);
@@ -397,7 +419,7 @@
       <li>Peta = jalan, rel, sungai & 1,8 juta bangunan asli seluruh DI Yogyakarta (plus Klaten–Solo) dari OpenStreetMap. Zoom out untuk melihat semuanya.</li>
       <li><b>🚆 Layanan KA</b>: klik stasiun berurutan di rel eksisting (Yogyakarta, Wates, Bandara YIA, Klaten, Solo Balapan…).</li>
       <li><b>🚌 Trayek Bus</b>: klik jalan untuk naruh halte. Rute ikut jalan riil & satu arah.</li>
-      <li><b>🛤 Bangun Rel</b>: gambar jalur baru. Di atas tanah murah tapi menggusur; layang & bawah tanah lebih mahal.</li>
+      <li><b>🛤 Bangun Rel</b>: pilih <b>jenis rel</b> (kereta konvensional, kereta cepat, MRT, LRT, trem, monorel, maglev, people mover, funikular, kereta bergigi, lori, kereta gantung), lalu gambar jalurnya. Tiap jenis punya kereta, cara bangun, dan batas tikungan sendiri — trem bisa dibangun di jalan raya tanpa gusur.</li>
       <li><b>🏢 Stasiun</b>: taruh di rel. <b>♻ Reaktivasi</b>: hidupkan jalur mati (mis. eks jalur Magelang & Bantul).</li>
       <li>Penumpang dihitung dari kepadatan rumah & lokasi kerja, waktu tempuh, headway, tarif — dibanding naik motor.</li>
       <li>Gusur menurunkan kepuasan warga. Di bawah 40% ganti rugi naik, di bawah 25% subsidi PSO dihentikan.</li>

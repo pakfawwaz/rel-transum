@@ -153,10 +153,24 @@
 
   function drawRail(c) {
     const groups = { dead: new Path2D(), cons: new Path2D(), grade: new Path2D(), elev: new Path2D(), tunnel: new Path2D(), yard: new Path2D(), double: new Path2D() };
+    const other = {}; // non-conventional systems: one path per system (+ ':t' for tunnels)
+    const shadow = new Path2D();
     for (const e of W.re) {
       if (e.dead) continue;
       const A = W.rn[e.a], B = W.rn[e.b];
-      const g = e.st === 2 ? groups.dead : e.st === 1 ? groups.cons : e.st === 3 ? groups.yard : groups[e.mode];
+      const sys = e.sys || 'heavy';
+      if (sys !== 'heavy' && e.st !== 2 && e.st !== 1) {
+        const key = sys + (e.mode === 'tunnel' ? ':t' : '');
+        (other[key] || (other[key] = new Path2D())).moveTo(A.x, A.y);
+        other[key].lineTo(B.x, B.y);
+        if (e.mode === 'elev' || e.mode === 'aerial') { shadow.moveTo(A.x, A.y); shadow.lineTo(B.x, B.y); }
+        if (e.tracks === 2 && e.mode !== 'tunnel' && e.mode !== 'aerial' && e.len > 0) {
+          const o = Math.max(px(3), 4), nx = (-(B.y - A.y) / e.len) * o, ny = ((B.x - A.x) / e.len) * o;
+          other[key].moveTo(A.x + nx, A.y + ny); other[key].lineTo(B.x + nx, B.y + ny);
+        }
+        continue;
+      }
+      const g = e.st === 2 ? groups.dead : e.st === 1 ? groups.cons : e.st === 3 ? groups.yard : groups[e.mode] || groups.grade;
       g.moveTo(A.x, A.y); g.lineTo(B.x, B.y);
       // player-built double track gets a second rail drawn alongside (a parallel offset line)
       if (e.tracks === 2 && e.st === 0 && e.mode !== 'tunnel' && e.len > 0) {
@@ -179,8 +193,33 @@
     }
     c.strokeStyle = 'rgba(31,138,112,.8)'; c.lineWidth = Math.max(px(2.4), 5);
     c.setLineDash([px(3), px(3)]); c.stroke(groups.tunnel); c.setLineDash([]);
+    // other rail systems
+    c.strokeStyle = 'rgba(60,60,90,.18)'; c.lineWidth = Math.max(px(7), 12); c.stroke(shadow);
+    for (const key in other) {
+      const [sys, t] = key.split(':'), st = SYS_STYLE[sys] || SYS_STYLE.lrt;
+      const w = Math.max(px(st.px), st.m);
+      c.globalAlpha = t ? 0.55 : 1;
+      if (t) c.setLineDash([px(5), px(4)]);
+      c.strokeStyle = st.c; c.lineWidth = w; c.stroke(other[key]);
+      if (!t && st.inner) { c.strokeStyle = st.inner; c.lineWidth = w * 0.35; c.setLineDash(st.dash ? [px(st.dash), px(st.dash)] : []); c.stroke(other[key]); }
+      c.setLineDash([]); c.globalAlpha = 1;
+    }
     c.lineCap = 'round';
   }
+  // per-system track look: c colour, px min screen width, m width in metres, inner stripe
+  const SYS_STYLE = {
+    hsr: { c: '#1d3557', px: 3.6, m: 8, inner: '#a8dadc' },
+    metro: { c: '#6a1b9a', px: 3.4, m: 7, inner: '#e1bee7', dash: 6 },
+    lrt: { c: '#00897b', px: 3, m: 6, inner: '#e0f2f1', dash: 5 },
+    tram: { c: '#6d4c41', px: 2.2, m: 4, inner: '#d7ccc8' },
+    monorail: { c: '#90a4ae', px: 3.8, m: 6, inner: '#eceff1' },
+    maglev: { c: '#7b1fa2', px: 4, m: 8, inner: '#f3e5f5' },
+    apm: { c: '#0288d1', px: 2.6, m: 5, inner: '#e1f5fe' },
+    funicular: { c: '#bc6c25', px: 2.6, m: 4, inner: '#fefae0', dash: 3 },
+    cog: { c: '#5d4037', px: 3, m: 5, inner: '#efebe9', dash: 2 },
+    narrow: { c: '#8d6e63', px: 1.8, m: 3, inner: '#efebe9', dash: 4 },
+    gondola: { c: '#263238', px: 1.4, m: 1.5, inner: '#ffca28', dash: 1.5 },
+  };
 
   function drawCellsOverlay(c) {
     if (R.overlay === 'none') return;

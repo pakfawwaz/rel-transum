@@ -8,9 +8,21 @@
     angkot: { name: 'Angkot', kind: 'bus', cap: 12, price: 280e6, opDay: 420e3, maxCls: 5, speedF: 1.0, fare: 4000, icon: '🚐' },
     bus: { name: 'Bus Sedang', kind: 'bus', cap: 40, price: 1.4e9, opDay: 1.5e6, maxCls: 4, speedF: 0.95, fare: 4000, icon: '🚌' },
     brt: { name: 'Bus Besar', kind: 'bus', cap: 85, price: 3.0e9, opDay: 2.6e6, maxCls: 3, speedF: 0.92, fare: 4000, icon: '🚍' },
-    krd: { name: 'KRD (4 kereta)', kind: 'rail', cap: 650, price: 48e9, opDay: 8e6, speed: 55, fare: 8000, icon: '🚆' },
-    krl: { name: 'KRL (8 kereta)', kind: 'rail', cap: 1700, price: 135e9, opDay: 15e6, speed: 60, fare: 8000, icon: '🚈' },
-    lrt: { name: 'LRT (3 kereta)', kind: 'rail', cap: 480, price: 60e9, opDay: 6e6, speed: 45, fare: 7000, icon: '🚝' },
+    // rail vehicles: `systems` = rail systems (B.SYSTEMS) they can run on; speed = average km/h incl. stops
+    krd: { name: 'KRD (4 kereta)', kind: 'rail', systems: ['heavy'], cap: 650, price: 48e9, opDay: 8e6, speed: 55, fare: 8000, icon: '🚆' },
+    krl: { name: 'KRL (8 kereta)', kind: 'rail', systems: ['heavy'], cap: 1700, price: 135e9, opDay: 15e6, speed: 60, fare: 8000, icon: '🚈' },
+    kajj: { name: 'KA Jarak Jauh', kind: 'rail', systems: ['heavy'], cap: 640, price: 95e9, opDay: 16e6, speed: 75, fare: 30000, icon: '🚂' },
+    hsr: { name: 'Kereta Cepat (8 kereta)', kind: 'rail', systems: ['hsr'], cap: 600, price: 420e9, opDay: 55e6, speed: 220, fare: 60000, icon: '🚄' },
+    mrt: { name: 'MRT (6 kereta)', kind: 'rail', systems: ['metro'], cap: 1900, price: 190e9, opDay: 22e6, speed: 45, fare: 10000, icon: '🚇' },
+    lrt: { name: 'LRT (3 kereta)', kind: 'rail', systems: ['lrt'], cap: 480, price: 60e9, opDay: 6e6, speed: 45, fare: 7000, icon: '🚈' },
+    tram: { name: 'Trem (3 seksi)', kind: 'rail', systems: ['tram', 'lrt'], cap: 230, price: 28e9, opDay: 3e6, speed: 18, fare: 5000, icon: '🚋' },
+    mono: { name: 'Monorel (4 kereta)', kind: 'rail', systems: ['monorail'], cap: 520, price: 70e9, opDay: 8e6, speed: 40, fare: 8000, icon: '🚝' },
+    maglev: { name: 'Maglev', kind: 'rail', systems: ['maglev'], cap: 800, price: 650e9, opDay: 85e6, speed: 300, fare: 90000, icon: '🧲' },
+    apm: { name: 'People Mover', kind: 'rail', systems: ['apm'], cap: 160, price: 16e9, opDay: 1.8e6, speed: 30, fare: 3000, icon: '🚐' },
+    funi: { name: 'Funikular (2 kabin)', kind: 'rail', systems: ['funicular'], cap: 120, price: 22e9, opDay: 2e6, speed: 14, fare: 15000, icon: '⛰' },
+    cog: { name: 'Kereta Bergigi', kind: 'rail', systems: ['cog'], cap: 200, price: 38e9, opDay: 4e6, speed: 20, fare: 20000, icon: '⚙' },
+    lori: { name: 'Lori Wisata', kind: 'rail', systems: ['narrow'], cap: 120, price: 9e9, opDay: 1.2e6, speed: 18, fare: 10000, icon: '🚂' },
+    gondola: { name: 'Kereta Gantung (40 kabin)', kind: 'rail', systems: ['gondola'], cap: 320, price: 45e9, opDay: 3e6, speed: 18, fare: 20000, icon: '🚡' },
   };
   S.HALTE_COST = 60e6;
   S.LINE_PERMIT = 150e6;
@@ -41,8 +53,14 @@
   }
   // A station sits on every parallel track under its platform footprint (double track, station loops),
   // so trains on any of them can call there. s.node stays the main track; s.nodes lists all of them.
-  S.STATION_HW = { osm: 30, grade: 18, elev: 12, tunnel: 9 };
+  S.STATION_HW = { osm: 30, grade: 18, elev: 12, tunnel: 9, street: 4, aerial: 8 };
   S.trackNodes = (s) => s.nodes || [s.node];
+  // rail systems whose track passes through a station
+  S.stationSystems = function (s) {
+    const out = new Set();
+    for (const n of S.trackNodes(s)) for (const k of W.rn[n].e) if (!W.re[k].dead) out.add(W.re[k].sys || 'heavy');
+    return out;
+  };
   S.attachTracks = function (s) {
     const N = W.rn[s.node];
     let ux = s.ux, uy = s.uy;
@@ -90,11 +108,11 @@
       } else {
         // keep running on the track the train arrived on when that track continues; else any track
         const arrived = legs.length ? legs[legs.length - 1].endNode : undefined;
-        const any = W.routeRail(S.trackNodes(a), S.trackNodes(b));
-        const same = arrived !== undefined ? W.routeRail(arrived, S.trackNodes(b)) : null;
+        const any = W.routeRail(S.trackNodes(a), S.trackNodes(b), v.systems);
+        const same = arrived !== undefined ? W.routeRail(arrived, S.trackNodes(b), v.systems) : null;
         r = same && any && same.len <= any.len * 1.1 + 200 ? same : any;
         if (r) r.endNode = r.nodes[r.nodes.length - 1];
-        if (!r) return { error: `Rel ${a.name} – ${b.name} tidak tersambung (atau masih jalur mati)` };
+        if (!r) return { error: `${a.name} – ${b.name} tidak tersambung lewat rel ${v.systems.map((k) => RT.B.sys(k).name).join('/')}` };
         r.time = r.len / (v.speed / 3.6 * 60) + 1.8;
       }
       legs.push({ from: visits[i - 1], to: visits[i], pts: r.pts, len: r.len, time: r.time, endNode: r.endNode, edges: r.edges });

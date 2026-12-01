@@ -100,7 +100,9 @@ async function build() {
   }
 
   // ---------- rail ----------
-  const RAILST = { rail: 0, light_rail: 0, subway: 0, narrow_gauge: 0, construction: 1, disused: 2, abandoned: 2 };
+  const RAILST = { rail: 0, light_rail: 0, subway: 0, narrow_gauge: 0, tram: 0, monorail: 0, funicular: 0, construction: 1, disused: 2, abandoned: 2 };
+  // OSM railway=* → system code: 0 heavy, 1 hsr, 2 metro, 3 lrt, 4 tram, 5 monorail, 8 funicular, 10 narrow
+  const SYS_OF = { rail: 0, highspeed: 1, subway: 2, light_rail: 3, tram: 4, monorail: 5, funicular: 8, narrow_gauge: 10 };
   const rail = [], stations = [], seenSt = new Set(), seenRail = new Set();
   for (const f of pick(/^(diy_)?rail\.json$/)) {
     const j = await (await fetch('/raw/' + f)).json();
@@ -111,8 +113,14 @@ async function build() {
         let st = RAILST[t.railway]; if (st === undefined) continue;
         seenRail.add(el.id);
         if (st === 0 && ['yard', 'siding', 'spur', 'crossover'].includes(t.service)) st = 3;
+        // rail system (see SYS_CODE in js/world.js), packed into the high bits of the status
+        const gauge = parseInt(t.gauge, 10);
+        const kind = st === 2 ? (t['abandoned:railway'] || t['disused:railway'] || t.railway) : t.railway;
+        let sys = SYS_OF[kind] ?? 0;
+        if (sys === 0 && gauge && gauge < 1000) sys = SYS_OF.narrow_gauge;
+        if (sys === 0 && t.highspeed === 'yes') sys = SYS_OF.highspeed;
         const ids = el.nodes.filter((n) => lonOf.has(n)).map(poolId);
-        if (ids.length >= 2) rail.push([st, nameId(t.name), ...ids]);
+        if (ids.length >= 2) rail.push([st | (sys << 4), nameId(t.name), ...ids]);
       } else if (el.type === 'node' && (t.railway === 'station' || t.railway === 'halt')) {
         const nm = t.name || t['name:id'];
         if (!nm || seenSt.has(nm) || t.station === 'subway') continue;

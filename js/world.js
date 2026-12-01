@@ -331,18 +331,21 @@
       return i;
     };
     for (const r of d.rail) {
-      const st = r[0], nm = r[1];
+      const st = r[0] & 15, sys = W.SYS_CODE[r[0] >> 4] || 'heavy', nm = r[1];
       for (let i = 3; i < r.length; i++) {
         const a = node(r[i - 1]), b = node(r[i]);
-        if (a !== b) W.addRailEdge(a, b, st, 'grade', false, nm);
+        if (a !== b) W.re[W.addRailEdge(a, b, st, 'grade', false, nm)].sys = sys;
       }
     }
     W.osmStations = d.stations.map((s) => ({ x: s[0], y: s[1], name: d.names[s[2]], halt: s[3] === 1 }));
   }
+  // rail systems; the code order matches the data build (tools/build.html SYS_OF)
+  W.SYS_CODE = ['heavy', 'hsr', 'metro', 'lrt', 'tram', 'monorail', 'maglev', 'apm', 'funicular', 'cog', 'narrow', 'gondola'];
+  W.sysOf = (e) => e.sys || 'heavy';
   W.addRailNode = function (x, y) { W.rn.push({ x, y, e: [] }); return W.rn.length - 1; };
   W.addRailEdge = function (a, b, st, mode, built, name = -1) {
     const A = W.rn[a], B = W.rn[b];
-    const e = { a, b, len: Math.hypot(B.x - A.x, B.y - A.y), st, mode, built, name, dead: false };
+    const e = { a, b, len: Math.hypot(B.x - A.x, B.y - A.y), st, mode, built, name, dead: false, sys: 'heavy' };
     W.re.push(e);
     const id = W.re.length - 1;
     A.e.push(id); B.e.push(id);
@@ -371,8 +374,10 @@
     const m = W.addRailNode(snap.x, snap.y);
     e.dead = true;
     A.e.splice(A.e.indexOf(snap.edge), 1); B.e.splice(B.e.indexOf(snap.edge), 1);
-    W.re[W.addRailEdge(e.a, m, e.st, e.mode, e.built, e.name)].tracks = e.tracks;
-    W.re[W.addRailEdge(m, e.b, e.st, e.mode, e.built, e.name)].tracks = e.tracks;
+    for (const [p, q] of [[e.a, m], [m, e.b]]) {
+      const ne = W.re[W.addRailEdge(p, q, e.st, e.mode, e.built, e.name)];
+      ne.tracks = e.tracks; ne.sys = e.sys;
+    }
     return m;
   };
   W.otherEnd = (e, n) => (e.a === n ? e.b : e.a);
@@ -398,8 +403,12 @@
     return yard[v] === 1;
   }
   // a, b: a node or an array of nodes (a station's tracks); the route may leave from / arrive at any of them
-  W.routeRail = function (a, b) {
+  // systems: rail systems the train can run on (undefined = any)
+  W.routeRail = function (a, b, systems) {
     const As = Array.isArray(a) ? a : [a], Bs = new Set(Array.isArray(b) ? b : [b]);
+    const sysSet = systems ? new Set(systems) : null;
+    const usable = (e) => W.railUsable(e) && (!sysSet || sysSet.has(e.sys || 'heavy'));
+    const cosTram = Math.cos((110 * Math.PI) / 180); // trams take street corners
     const common = As.find((n) => Bs.has(n));
     if (common !== undefined) return { nodes: [common], edges: [], len: 0, pts: [[W.rn[common].x, W.rn[common].y]] };
     const m = W.re.length * 2; // state s = edge*2 + dir; dir 0 = travelling a->b
@@ -410,7 +419,7 @@
     const tail = (s) => { const e = W.re[s >> 1]; return (s & 1) ? e.b : e.a; };
     for (const a0 of As) for (const id of W.rn[a0].e) {
       const e = W.re[id];
-      if (!W.railUsable(e)) continue;
+      if (!usable(e)) continue;
       const s = id * 2 + (e.a === a0 ? 0 : 1);
       if (e.len < dist[s]) { dist[s] = e.len; h.push(e.len, s); }
     }
@@ -426,10 +435,10 @@
       for (const id of V.e) {
         if (id === s >> 1) continue;
         const e = W.re[id];
-        if (!W.railUsable(e)) continue;
+        if (!usable(e)) continue;
         const dir = e.a === v ? 0 : 1, w = W.rn[dir ? e.a : e.b];
         const ox = w.x - V.x, oy = w.y - V.y, ol = Math.hypot(ox, oy) || 1;
-        const sharp = il > 0.5 && ol > 0.5 && (ix * ox + iy * oy) / (il * ol) < cosMax;
+        const sharp = il > 0.5 && ol > 0.5 && (ix * ox + iy * oy) / (il * ol) < (e.sys === 'tram' ? cosTram : cosMax);
         if (sharp && !free) continue; // too sharp for open line
         const t = id * 2 + dir, nd = dist[s] + e.len + (sharp ? 400 : 0); // yard shunt: allowed but avoided
         if (nd < dist[t]) { dist[t] = nd; prev[t] = s; h.push(nd, t); }
@@ -501,7 +510,8 @@
       const live = W.rn[n].e.filter(isLive);
       if (live.length !== 1) continue; // not a dangling end
       const e0 = W.re[live[0]], o = W.rn[W.otherEnd(e0, n)], N = W.rn[n];
-      const best = W.linkFrom(N.x, N.y, N.x - o.x, N.y - o.y, (e, i) => W.railUsable(e) && e.a !== n && e.b !== n && !ch.has(i), maxD);
+      const sys = e0.sys || 'heavy'; // only join track of the same rail system
+      const best = W.linkFrom(N.x, N.y, N.x - o.x, N.y - o.y, (e, i) => W.railUsable(e) && (e.sys || 'heavy') === sys && e.a !== n && e.b !== n && !ch.has(i), maxD);
       if (best) out.push(Object.assign(best, { n }));
     }
     return out;
@@ -677,18 +687,19 @@
   // behind (opposite the direction the new line leaves in, (dx,dy)), like a real double junction.
   // Returns [{fx,fy, x,y}] — crossover from the partner-track point (x,y) to the junction (fx,fy).
   W.CROSS_BACK = 45;
-  W.crossoverTargets = function (x, y, dx, dy) {
-    const on = W.snapRail(x, y, 3, (e) => W.railUsable(e));
+  W.crossoverTargets = function (x, y, dx, dy, sys) {
+    const on = W.snapRail(x, y, 3, (e) => W.railUsable(e) && (!sys || (e.sys || 'heavy') === sys));
+    if (on) sys = W.re[on.edge].sys || 'heavy';
     if (!on) return [];
     const E = W.re[on.edge], A = W.rn[E.a], B = W.rn[E.b];
     const ux = (B.x - A.x) / (E.len || 1), uy = (B.y - A.y) / (E.len || 1);
     const sign = dx * ux + dy * uy >= 0 ? 1 : -1;
     const out = [];
     for (const t of W.tracksAt(on.x, on.y, ux, uy, 12)) {
-      if (Math.abs(t.off) < 2 || t.edge === on.edge || !W.railUsable(W.re[t.edge])) continue;
+      if (Math.abs(t.off) < 2 || t.edge === on.edge || !W.railUsable(W.re[t.edge]) || (W.re[t.edge].sys || 'heavy') !== sys) continue;
       // partner point a little behind the junction, on that partner track
       const tx = on.x - ux * sign * W.CROSS_BACK - uy * t.off, ty = on.y - uy * sign * W.CROSS_BACK + ux * t.off;
-      const s = W.snapRail(tx, ty, 4, (e) => W.railUsable(e) && Math.abs(((W.rn[e.b].x - W.rn[e.a].x) * ux + (W.rn[e.b].y - W.rn[e.a].y) * uy) / (e.len || 1)) > 0.9
+      const s = W.snapRail(tx, ty, 4, (e) => W.railUsable(e) && (e.sys || 'heavy') === sys && Math.abs(((W.rn[e.b].x - W.rn[e.a].x) * ux + (W.rn[e.b].y - W.rn[e.a].y) * uy) / (e.len || 1)) > 0.9
         && Math.abs((W.rn[e.a].x - on.x) * -uy + (W.rn[e.a].y - on.y) * ux - t.off) < 3);
       if (s) out.push({ fx: on.x, fy: on.y, x: s.x, y: s.y });
     }
