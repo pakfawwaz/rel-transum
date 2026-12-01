@@ -152,12 +152,17 @@
   }
 
   function drawRail(c) {
-    const groups = { dead: new Path2D(), cons: new Path2D(), grade: new Path2D(), elev: new Path2D(), tunnel: new Path2D(), yard: new Path2D() };
+    const groups = { dead: new Path2D(), cons: new Path2D(), grade: new Path2D(), elev: new Path2D(), tunnel: new Path2D(), yard: new Path2D(), double: new Path2D() };
     for (const e of W.re) {
       if (e.dead) continue;
       const A = W.rn[e.a], B = W.rn[e.b];
       const g = e.st === 2 ? groups.dead : e.st === 1 ? groups.cons : e.st === 3 ? groups.yard : groups[e.mode];
       g.moveTo(A.x, A.y); g.lineTo(B.x, B.y);
+      // player-built double track gets a second rail drawn alongside (a parallel offset line)
+      if (e.tracks === 2 && e.st === 0 && e.mode !== 'tunnel' && e.len > 0) {
+        const o = Math.max(px(3.5), 5), nx = (-(B.y - A.y) / e.len) * o, ny = ((B.x - A.x) / e.len) * o;
+        groups.double.moveTo(A.x + nx, A.y + ny); groups.double.lineTo(B.x + nx, B.y + ny);
+      }
     }
     c.lineCap = 'butt';
     c.setLineDash([px(5), px(4)]);
@@ -167,7 +172,7 @@
     c.strokeStyle = '#777'; c.lineWidth = Math.max(px(1.4), 3); c.stroke(groups.yard);
     // elevated: wide shadow
     c.strokeStyle = 'rgba(80,60,160,.25)'; c.lineWidth = Math.max(px(6), 14); c.stroke(groups.elev);
-    for (const [g, col] of [[groups.grade, '#3d3d3d'], [groups.elev, '#4b3db0']]) {
+    for (const [g, col] of [[groups.double, '#3d3d3d'], [groups.grade, '#3d3d3d'], [groups.elev, '#4b3db0']]) {
       c.strokeStyle = col; c.lineWidth = Math.max(px(3.2), 6); c.stroke(g);
       c.strokeStyle = '#f5f2ea'; c.lineWidth = Math.max(px(1.2), 2.2);
       c.setLineDash([px(6), px(6)]); c.stroke(g); c.setLineDash([]);

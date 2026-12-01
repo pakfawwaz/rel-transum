@@ -371,8 +371,8 @@
     const m = W.addRailNode(snap.x, snap.y);
     e.dead = true;
     A.e.splice(A.e.indexOf(snap.edge), 1); B.e.splice(B.e.indexOf(snap.edge), 1);
-    W.addRailEdge(e.a, m, e.st, e.mode, e.built, e.name);
-    W.addRailEdge(m, e.b, e.st, e.mode, e.built, e.name);
+    W.re[W.addRailEdge(e.a, m, e.st, e.mode, e.built, e.name)].tracks = e.tracks;
+    W.re[W.addRailEdge(m, e.b, e.st, e.mode, e.built, e.name)].tracks = e.tracks;
     return m;
   };
   W.otherEnd = (e, n) => (e.a === n ? e.b : e.a);
@@ -525,13 +525,13 @@
     const gentle = cands.filter((c) => c.dot >= 0.85).sort((a, b) => a.len - b.len);
     return gentle[0] || cands.sort((a, b) => b.dot - a.dot)[0];
   };
-  W.applyLinks = function (links, mode) {
+  W.applyLinks = function (links, mode, tracks) {
     let made = 0;
     for (const l of links) {
       const s = W.snapRail(l.x, l.y, 2, (e) => W.railUsable(e) && e.a !== l.n && e.b !== l.n);
       if (!s) continue;
       const m = W.railNodeAt(s);
-      if (m !== l.n) { W.addRailEdge(l.n, m, 0, mode || 'grade', true); made++; }
+      if (m !== l.n) { W.re[W.addRailEdge(l.n, m, 0, mode || 'grade', true)].tracks = tracks; made++; }
     }
     return made;
   };

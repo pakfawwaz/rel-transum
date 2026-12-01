@@ -42,9 +42,17 @@
       case 'draft-create': createFromDraft(); break;
       case 'track-mode':
         T.draft.mode = v;
-        if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, v);
+        if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, v, T.draft.tracks);
         UI.refreshPanel(); break;
       case 'track-draw': T.setDraw(v); break;
+      case 'track-tracks':
+        T.draft.tracks = +v;
+        if (T.draft.pts.length >= 2) T.plan = B.planRail(T.draft.pts, T.draft.mode, T.draft.tracks);
+        UI.refreshPanel(); break;
+      case 'react-tracks':
+        T.reactTracks = +v;
+        if (T.plan) T.plan = B.planReactivate(T.plan.edgeId, T.reactTracks);
+        UI.refreshPanel(); break;
       case 'track-continue': T.locked = false; UI.refreshPanel(); break;
       case 'track-build': {
         const err = B.commitRail(T.plan);
@@ -234,7 +242,11 @@
     if (L.broken) h += `<p class="bad">⚠ ${esc(L.broken)}</p>`;
     h += row('Panjang rute (pp)', RT.fmtKm(L.len || 0));
     h += row('Waktu satu putaran', RT.fmtMin(L.cycle));
-    h += row('Headway', RT.fmtMin(S.headway(L)));
+    h += row('Headway', RT.fmtMin(S.headway(L)), L.minHw && S.headway(L) <= L.minHw + 0.01 ? 'warn' : '');
+    if (L.minHw) {
+      h += row('Ruas jalur tunggal terpanjang', `${RT.fmtKm(L.singleRun)} → headway min ${RT.fmtMin(L.minHw)}`, 'warn');
+      if (L.count > S.usefulCount(L)) h += `<p class="hint warn">Jalur tunggal membatasi frekuensi: lebih dari ${S.usefulCount(L)} rangkaian tidak menambah perjalanan. Bangun jalur ganda atau tambah stasiun untuk tempat berpapasan.</p>`;
+    }
     h += pm('line-count', 1, `${L.count} armada <small>(${rp(v.price)}/unit)</small>`);
     h += pm('line-fare', 500, `Tarif ${rp(L.fare)}`);
     h += `<h3>Kinerja harian</h3>`;
@@ -308,10 +320,16 @@
     h += row('Total', rp(c.total), c.total > RT.G.money ? 'bad' : '');
     return h;
   }
+  // Jalur tunggal / ganda: one drawn line either way, the type decides cost and capacity
+  function tracksButtons(act, cur, sub) {
+    return `<div class="seg two">${[1, 2].map((t) => `<button data-act="${act}" data-v="${t}" class="${cur === t ? 'on' : ''}">${t === 1 ? '━ ' : '☰ '}${B.TRACKS[t].name}<small>${sub(t)}</small></button>`).join('')}</div>`
+      + `<p class="hint">${cur === 1 ? 'Jalur tunggal: kereta berpapasan hanya di stasiun, jadi frekuensi terbatas oleh ruas tunggal terpanjang.' : 'Jalur ganda: dua arah jalan bersamaan, frekuensi bebas. Koridor gusur sedikit lebih lebar.'}</p>`;
+  }
   function panelTrack() {
     const d = T.draft, p = T.plan;
     let h = `<h2>🛤 Bangun rel</h2><div class="seg">${Object.entries(B.MODES).map(([k, m]) =>
       `<button data-act="track-mode" data-v="${k}" class="${d.mode === k ? 'on' : ''}">${m.name}<small>${rp(m.perKm)}/km</small></button>`).join('')}</div>`;
+    h += tracksButtons('track-tracks', d.tracks, (t) => `${rp(B.MODES[d.mode].perKm * B.TRACKS[t].costF)}/km`);
     const DRAW = { straight: ['📏 Lurus', 'Klik titik demi titik, garis lurus.'], curve: ['⌒ Lengkung', 'Klik titik kontrol (kotak kuning), lalu titik ujung.'], free: ['〰 Bebas', 'Tiap ruas melengkung mengikuti arah ruas sebelumnya. Mulai dari rel yang ada = cabang menyatu halus.'] };
     h += `<div class="seg">${Object.entries(DRAW).map(([k, v]) => `<button data-act="track-draw" data-v="${k}" class="${d.draw === k ? 'on' : ''}">${v[0]}</button>`).join('')}</div>`;
     h += `<p class="hint">${DRAW[d.draw][1]}${d.draw === 'curve' && d.ctrl ? ' <b>Sekarang klik titik ujung.</b>' : ''} Mulai/akhiri di rel yang ada (titik hijau = nyambung). Klik dua kali / Enter untuk selesai, klik kanan untuk mundur. ${d.mode === 'grade' ? 'Di atas tanah: gusur koridor ±9 m.' : d.mode === 'elev' ? 'Layang: gusur hanya bangunan yang kena tiang.' : 'Bawah tanah: tanpa gusur, tapi mahal.'}</p>`;
@@ -348,6 +366,7 @@
     h += row('Jalur', esc(p.name || 'Jalur tanpa nama'));
     h += row('Status', p.st === 1 ? 'Dalam konstruksi' : 'Jalur mati');
     h += row('Panjang', RT.fmtKm(p.len));
+    h += tracksButtons('react-tracks', p.tracks, (t) => (t === 1 ? 'pakai rel lama' : '+ rel kedua baru'));
     if (p.bridges) h += row('Jembatan diperbaiki', p.bridges);
     h += p.links.length ? `<p class="good">🔀 ${p.links.length} wesel otomatis ke rel aktif</p>`
       : p.connected ? row('Sambungan', 'sudah menyambung', 'good')

@@ -14,6 +14,12 @@
     elev: { cost: 160e9, hl: 80, hw: 12 },
     tunnel: { cost: 520e9, hl: 22, hw: 9 }, // only entrances touch the surface
   };
+  // Jenis rel: drawn as one line either way. Double track costs more and needs a slightly wider
+  // corridor; single track forces trains to take turns, which caps a line's frequency (see S.lineGeometry).
+  B.TRACKS = {
+    1: { name: 'Jalur tunggal', short: 'Tunggal', costF: 1, gusurAdd: { grade: 0, elev: 0, tunnel: 0 } },
+    2: { name: 'Jalur ganda', short: 'Ganda', costF: 1.6, gusurAdd: { grade: 2.5, elev: 1, tunnel: 0 } },
+  };
   B.REACT_PER_KM = 38e9;
   B.WESEL = 3e9; // automatic switch joining a new/reactivated line to existing track
   B.SNAP_M = 30;
@@ -40,12 +46,12 @@
   }
 
   // pts: [[x,y,snapped], ...] in metres; snapped=1 means the point sits on existing rail
-  B.planRail = function (pts, mode) {
-    const M = B.MODES[mode];
+  B.planRail = function (pts, mode, tracks = 2) {
+    const M = B.MODES[mode], TT = B.TRACKS[tracks];
     const line = pts.map((p) => [p[0], p[1]]);
     const len = RT.polyLen(line);
     const { turn, minR } = curveStats(pts);
-    const gusur = W.buildingsAlong(line, M.gusurR);
+    const gusur = W.buildingsAlong(line, M.gusurR + (M.gusurR > 0 ? TT.gusurAdd[mode] : 0));
     const g = W.gusurSummary(gusur);
     const water = W.waterCrossings(line);
     const roads = mode === 'grade' ? W.roadCrossings(line) : 0;
@@ -57,18 +63,18 @@
       if (l) links.push(l);
     }
     const cost = {
-      track: (len / 1000) * M.perKm,
-      bridge: water.n * M.bridge,
+      track: (len / 1000) * M.perKm * TT.costF,
+      bridge: water.n * M.bridge * (tracks === 2 ? 1.5 : 1),
       crossing: roads * M.crossing,
       gusur: g.cost * gusurMult(),
-      links: links.length * B.WESEL,
+      links: links.length * B.WESEL * tracks,
     };
     cost.total = cost.track + cost.bridge + cost.crossing + cost.gusur + cost.links;
     const errors = [];
     if (len < 50) errors.push('Rel terlalu pendek');
     if (turn > 70) errors.push(`Tikungan terlalu tajam (${Math.round(turn)}°) — pakai mode Lengkung/Bebas`);
     else if (minR < B.MIN_RADIUS) errors.push(`Radius tikungan ${Math.round(minR)} m — minimal ${B.MIN_RADIUS} m`);
-    return { kind: 'rail', mode, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links };
+    return { kind: 'rail', mode, tracks, pts, line, len, gusur, g, water, roads, turn, minR, cost, errors, links };
   };
 
   B.commitRail = function (plan, free) {
@@ -82,14 +88,14 @@
       }
       return W.addRailNode(p[0], p[1]);
     });
-    for (let i = 1; i < nodes.length; i++) if (nodes[i] !== nodes[i - 1]) W.addRailEdge(nodes[i - 1], nodes[i], 0, plan.mode, true);
-    plan.made = W.applyLinks(W.findLinks([nodes[0], nodes[nodes.length - 1]]), plan.mode);
+    for (let i = 1; i < nodes.length; i++) if (nodes[i] !== nodes[i - 1]) W.re[W.addRailEdge(nodes[i - 1], nodes[i], 0, plan.mode, true)].tracks = plan.tracks;
+    plan.made = W.applyLinks(W.findLinks([nodes[0], nodes[nodes.length - 1]]), plan.mode, plan.tracks);
     W.demolish(plan.gusur);
     if (!free) {
       S.spend(plan.cost.track + plan.cost.bridge + plan.cost.crossing + plan.cost.links, 'build');
       S.spend(plan.cost.gusur, 'gusur');
       G.approval = Math.max(0, G.approval - plan.g.anger);
-      G.actions.push({ t: 'rail', pts: plan.pts, mode: plan.mode });
+      G.actions.push({ t: 'rail', pts: plan.pts, mode: plan.mode, tracks: plan.tracks });
     }
     G.netDirty = true;
     return null;
@@ -132,7 +138,7 @@
     return null;
   };
 
-  B.planReactivate = function (edgeId) {
+  B.planReactivate = function (edgeId, tracks = 1) {
     const chain = W.railChain(edgeId);
     const st = W.re[edgeId].st;
     let len = 0;
@@ -143,21 +149,23 @@
       segs.push([[W.rn[e.a].x, W.rn[e.a].y], [W.rn[e.b].x, W.rn[e.b].y]]);
     }
     const set = new Set();
-    for (const s of segs) for (const b of W.buildingsAlong(s, st === 1 ? 2 : 7)) set.add(b);
+    const r = (st === 1 ? 2 : 7) + B.TRACKS[tracks].gusurAdd.grade; // old single-track bed; a 2nd track needs more land
+    for (const s of segs) for (const b of W.buildingsAlong(s, r)) set.add(b);
     const gusur = [...set];
     const g = W.gusurSummary(gusur);
     let bridges = 0;
     for (const s of segs) bridges += W.waterCrossings(s).n;
-    const perKm = st === 1 ? B.REACT_PER_KM * 0.4 : B.REACT_PER_KM;
+    // reactivating as double track means laying a whole new second track next to the old bed
+    const perKm = (st === 1 ? B.REACT_PER_KM * 0.4 : B.REACT_PER_KM) + (tracks === 2 ? B.MODES.grade.perKm * 0.6 : 0);
     const nodes = plan_nodes(chain);
     const links = W.findLinks(nodes, chain);
-    const cost = { track: (len / 1000) * perKm, bridge: bridges * 9e9, gusur: g.cost * gusurMult(), links: links.length * B.WESEL };
+    const cost = { track: (len / 1000) * perKm, bridge: bridges * 9e9 * (tracks === 2 ? 2 : 1), gusur: g.cost * gusurMult(), links: links.length * B.WESEL * tracks };
     cost.total = cost.track + cost.bridge + cost.gusur + cost.links;
     const named = chain.find((id) => W.re[id].name >= 0);
     const name = named !== undefined ? W.names[W.re[named].name] : '';
     // does it reach working track at all (directly or through a new wesel)?
     const connected = links.length > 0 || nodes.some((n) => W.rn[n].e.some((k) => W.railUsable(W.re[k])));
-    return { kind: 'react', edgeId, chain, segs, len, gusur, g, bridges, cost, errors: [], st, name, links, connected };
+    return { kind: 'react', edgeId, chain, segs, len, gusur, g, bridges, cost, errors: [], st, name, links, connected, tracks };
   };
   function plan_nodes(chain) {
     const s = new Set();
@@ -167,15 +175,15 @@
   B.commitReactivate = function (plan, free) {
     const G = RT.G;
     if (!free && plan.cost.total > G.money) return 'Dana tidak cukup';
-    for (const id of plan.chain) { W.re[id].st = 0; W.re[id].built = true; }
-    plan.made = W.applyLinks(W.findLinks(plan_nodes(plan.chain)), 'grade');
+    for (const id of plan.chain) { W.re[id].st = 0; W.re[id].built = true; W.re[id].tracks = plan.tracks; }
+    plan.made = W.applyLinks(W.findLinks(plan_nodes(plan.chain)), 'grade', plan.tracks);
     W.demolish(plan.gusur);
     if (!free) {
       S.spend(plan.cost.track + plan.cost.bridge + plan.cost.links, 'build');
       S.spend(plan.cost.gusur, 'gusur');
       G.approval = Math.max(0, G.approval - plan.g.anger);
       const e = W.re[plan.edgeId];
-      G.actions.push({ t: 'react', x: (W.rn[e.a].x + W.rn[e.b].x) / 2, y: (W.rn[e.a].y + W.rn[e.b].y) / 2 });
+      G.actions.push({ t: 'react', x: (W.rn[e.a].x + W.rn[e.b].x) / 2, y: (W.rn[e.a].y + W.rn[e.b].y) / 2, tracks: plan.tracks });
     }
     G.netDirty = true;
     return null;
@@ -184,13 +192,16 @@
   // replay saved construction on a freshly loaded map
   B.replay = function (actions) {
     for (const a of actions) {
-      if (a.t === 'rail') B.commitRail(B.planRail(a.pts, a.mode), true);
+      // Saves from before track types: plan with the old (single) corridor so exactly the same buildings
+      // go, but run the result as double track so nothing gets slower after loading.
+      const legacy = (p) => { if (!a.tracks) p.tracks = 2; return p; };
+      if (a.t === 'rail') B.commitRail(legacy(B.planRail(a.pts, a.mode, a.tracks || 1)), true);
       else if (a.t === 'station') {
         const s = W.snapRail(a.x, a.y, 3);
         if (s) B.commitStation(B.planStation(s, a.name), true);
       } else if (a.t === 'react') {
         const s = W.snapRail(a.x, a.y, 3, (e) => e.st === 1 || e.st === 2);
-        if (s) B.commitReactivate(B.planReactivate(s.edge), true);
+        if (s) B.commitReactivate(legacy(B.planReactivate(s.edge, a.tracks || 1)), true);
       }
     }
   };

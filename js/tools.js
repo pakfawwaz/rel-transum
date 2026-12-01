@@ -2,7 +2,7 @@
 'use strict';
 (function () {
   const W = RT.W, S = RT.S, B = RT.B, R = RT.R;
-  const T = (RT.T = { mode: 'select', draft: null, hover: null, plan: null, locked: false, mouse: null });
+  const T = (RT.T = { mode: 'select', draft: null, hover: null, plan: null, locked: false, mouse: null, reactTracks: 1 });
 
   T.setMode = function (m, opts = {}) {
     T.mode = m; T.plan = null; T.locked = false; T.hover = null;
@@ -11,7 +11,7 @@
     else if (m === 'railline') T.draft = { veh: opts.veh || 'krl', pts: [], legs: [], error: null, color: nextColor(), count: 2 };
     else if (m === 'track') {
       const prev = T.draft || {};
-      T.draft = { mode: opts.trackMode || prev.mode || 'grade', draw: prev.draw || 'free', pts: [], marks: [], ctrl: null, dir: null };
+      T.draft = { mode: opts.trackMode || prev.mode || 'grade', draw: prev.draw || 'free', tracks: prev.tracks || 2, pts: [], marks: [], ctrl: null, dir: null };
     }
     else T.draft = null;
     void G;
@@ -126,7 +126,7 @@
     } else if (T.mode === 'react' && !T.locked) {
       const snap = W.snapRail(wx, wy, Math.max(25, 14 * px), (e) => e.st === 1 || e.st === 2);
       const id = snap ? snap.edge : -1;
-      if (!T.plan || T.plan.edgeId !== id) { T.plan = snap ? B.planReactivate(id) : null; RT.UI.refreshPanel(); }
+      if (!T.plan || T.plan.edgeId !== id) { T.plan = snap ? B.planReactivate(id, T.reactTracks) : null; RT.UI.refreshPanel(); }
     }
     RT.UI.hoverInfo(wx, wy);
   }
@@ -170,7 +170,7 @@
       d.ctrl = null;
       d.marks.push(d.pts.length);
       setDirFromEnd(d);
-      T.plan = B.planRail(d.pts, d.mode);
+      T.plan = B.planRail(d.pts, d.mode, d.tracks);
       if (p[2]) T.finishTrack(); // landed on existing rail: done
       RT.UI.refreshPanel();
     } else if (T.mode === 'station' || T.mode === 'react') {
@@ -190,7 +190,7 @@
         if (!d.pts.length) d.marks = [];
         setDirFromEnd(d);
       }
-      T.plan = d.pts.length >= 2 ? B.planRail(d.pts, d.mode) : null;
+      T.plan = d.pts.length >= 2 ? B.planRail(d.pts, d.mode, d.tracks) : null;
       RT.UI.refreshPanel();
     } else if (T.locked) { T.locked = false; T.plan = null; RT.UI.refreshPanel(); }
     else T.setMode('select');
@@ -289,7 +289,7 @@
   T.finishTrack = function () {
     const d = T.draft;
     if (!d || d.pts.length < 2) return;
-    T.plan = B.planRail(d.pts, d.mode);
+    T.plan = B.planRail(d.pts, d.mode, d.tracks);
     T.locked = true;
     RT.UI.refreshPanel();
   };

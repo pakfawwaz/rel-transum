@@ -97,7 +97,7 @@
         if (!r) return { error: `Rel ${a.name} – ${b.name} tidak tersambung (atau masih jalur mati)` };
         r.time = r.len / (v.speed / 3.6 * 60) + 1.8;
       }
-      legs.push({ from: visits[i - 1], to: visits[i], pts: r.pts, len: r.len, time: r.time, endNode: r.endNode });
+      legs.push({ from: visits[i - 1], to: visits[i], pts: r.pts, len: r.len, time: r.time, endNode: r.endNode, edges: r.edges });
     }
     return { legs, visits };
   };
@@ -120,9 +120,24 @@
       pts.push(p);
     }
     L.path = pts; L.cum = cum;
+    // Single track: trains can only pass each other at stations (or where the line is double), so the
+    // longest single-track run sets a minimum headway: one train must clear it before the next enters.
+    L.singleRun = 0; L.minHw = 0;
+    if (L.kind === 'rail') {
+      for (const l of c.legs) {
+        let run = 0;
+        for (const id of l.edges || []) {
+          const e = W.re[id];
+          if (e.tracks === 1) { run += e.len; L.singleRun = Math.max(L.singleRun, run); } else run = 0;
+        }
+      }
+      if (L.singleRun > 0) L.minHw = 2 * (L.singleRun / (S.VEH[L.veh].speed / 3.6 * 60)) + 3;
+    }
   };
-  S.headway = (L) => L.cycle / Math.max(1, L.count);
-  S.capDay = (L) => (S.OP_MIN / L.cycle) * L.count * S.VEH[L.veh].cap;
+  S.headway = (L) => Math.max(L.cycle / Math.max(1, L.count), L.minHw || 0);
+  // trains beyond this add nothing on single track: they would just queue at the passing points
+  S.usefulCount = (L) => (L.minHw ? Math.max(1, Math.floor(L.cycle / L.minHw)) : Infinity);
+  S.capDay = (L) => (S.OP_MIN / S.headway(L)) * S.VEH[L.veh].cap;
 
   S.createLine = function (o) {
     const G = RT.G;
@@ -431,7 +446,7 @@
   };
   S.maintDaily = function () {
     let km = 0;
-    for (const e of W.re) if (!e.dead && e.built) km += e.len / 1000 * (e.mode === 'tunnel' ? 3 : e.mode === 'elev' ? 1.8 : 1);
+    for (const e of W.re) if (!e.dead && e.built) km += e.len / 1000 * (e.mode === 'tunnel' ? 3 : e.mode === 'elev' ? 1.8 : 1) * (e.tracks === 2 ? 1.5 : 1);
     let st = 0, halte = 0;
     for (const s of RT.G.stops) {
       if (s.type === 'rail' && !s.osm) st += s.mode === 'tunnel' ? 3 : s.mode === 'elev' ? 2 : 1;
